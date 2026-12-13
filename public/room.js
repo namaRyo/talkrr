@@ -8,6 +8,7 @@ const uuid = () => crypto.randomUUID();
 const store = {
   get(k) { try { return localStorage.getItem(k); } catch { return null; } },
   set(k, v) { try { localStorage.setItem(k, v); } catch { /* 保存できなくても使える */ } },
+  remove(k) { try { localStorage.removeItem(k); } catch { /* 保存していない */ } },
 };
 
 // PIN と入室の鍵はメモリだけに置く。開き直すと消えるので、毎回 PIN が要る
@@ -28,10 +29,15 @@ let jumpTo = null;
 // ---- 鍵 ----
 
 // 鍵は URL の # の後ろにある。ブラウザはこの部分をサーバーに送らない
-const keyText = keyFromHash(location.hash);
+// 一度入室すると部屋ごとに保存し、次からは # がなくても開ける（管理画面と同じ場所なので、そちらでも URL を出せる）
+const ROOM_ID = location.pathname.split("/")[2];
+const KEY_KEY = `key:${ROOM_ID}`;
+const keyText = keyFromHash(location.hash) ?? keyFromHash(store.get(KEY_KEY) ?? "");
 const keyReady = keyText ? openKey(keyText) : null;
 addEventListener("hashchange", () => location.reload());
-const NO_KEY = "URL が途中で切れているようです。# より後ろも含めた、元の URL を開いてください。";
+// PIN を入れるまでは、何のページか分からないようにする。エラーも英語の短い言葉だけにする
+const GATE_TITLE = "ENTER PIN";
+const NO_KEY = "INVALID LINK"; // URL の # より後ろが欠けている
 if (!keyText) {
   $("#join .error").textContent = NO_KEY;
   for (const el of $("#join").elements) el.disabled = true;
@@ -43,19 +49,15 @@ const device = store.get("device") ?? uuid();
 store.set("device", device);
 let myName = "";
 // 別のチャットの名前をうっかり使わないよう、チャットごとに保存し、初めてのチャットでは空欄にする
-const NAME_KEY = `name:${location.pathname.split("/")[2]}`;
-const savedName = store.get(NAME_KEY) ?? "";
+const NAME_KEY = `name:${ROOM_ID}`;
 
-/** 名前はブラウザに保存し、次からは入力済みにする */
+/** 名前はブラウザに保存し、次からは聞かない */
 function setName(name) {
   myName = name;
   store.set(NAME_KEY, name);
-  $("#join [name=name]").value = name;
   $("#rename").textContent = name;
   $("#rename").setAttribute("aria-label", `名前を変更（今は ${name}）`);
 }
-$("#join [name=name]").value = savedName;
-$(savedName ? "#join [name=pin]" : "#join [name=name]").focus();
 
 $("#rename").addEventListener("click", () => {
   const name = prompt("このチャットでの名前（20 文字まで）\nこれからの発言に付きます。", myName)?.trim().slice(0, 20);
@@ -63,86 +65,123 @@ $("#rename").addEventListener("click", () => {
   setName(name);
 });
 
+const pinInput = $("#pin");
+const gateError = $("#join .error");
+let joining = false;
+
+// 4 桁そろったら、ボタンを押さなくても入る。全角の数字は半角に直す
+function typed(e) {
+  if (e.isComposing) return;
+  pinInput.value = pinInput.value.normalize("NFKC").replace(/\D/g, "").slice(0, 4);
+  if (pinInput.value.length === 4) $("#join").requestSubmit();
+}
+pinInput.addEventListener("input", typed);
+pinInput.addEventListener("compositionend", typed);
+
 $("#join").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const form = e.target;
-  const error = form.querySelector(".error");
-  const submit = form.querySelector("button");
-  const name = form.elements.name.value.trim();
-  error.textContent = "";
-  if (!name) { error.textContent = "名前を入力してください。"; return form.elements.name.focus(); }
-  submit.disabled = true;
+  const pin = pinInput.value;
+  if (joining || holding || !keyReady || !/^\d{4}$/.test(pin)) return;
+  joining = true;
+  gateError.textContent = "";
   try {
     const { check } = await keyReady;
     const res = await fetch(`${base}/join`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pin: form.elements.pin.value, check, device }),
+      body: JSON.stringify({ pin, check, device }),
     });
     const data = await res.json();
     if (res.ok) {
-      setName(name);
       token = data.token;
+      store.set(KEY_KEY, keyText); // 正しい鍵だと確かめられた時だけ保存する
       $("#chat h1").textContent = data.room;
-      $("#gate").hidden = true; $("#chat").hidden = false;
-      $("#text").focus();
-      connect();
+      $("#gate").hidden = true;
+      const name = myName || store.get(NAME_KEY);
+      if (name) enter(name);
+      else { $("#naming").hidden = false; $("#naming input").focus(); }
     } else if (data.error === "wait") {
       hold(data.seconds);
     } else {
-      error.textContent = {
-        locked: "PIN の間違いが続いたため、入室を止めています。1 時間ほど待ってください。",
-        gone: "このチャットはありません。",
-        key: NO_KEY,
-      }[data.error] ?? "PIN が違います。";
+      if (data.error === "gone") forget();
+      gateError.textContent = { locked: "TRY AGAIN LATER", gone: "NOT AVAILABLE", key: NO_KEY }[data.error] ?? "INCORRECT PIN";
     }
-  } catch { error.textContent = "通信できませんでした。もう一度試してください。"; }
-  form.elements.pin.value = "";
-  if (holding) return;
-  submit.disabled = false;
-  if (!token) form.elements.pin.focus();
+  } catch { gateError.textContent = "CONNECTION ERROR"; }
+  pinInput.value = "";
+  joining = false;
+  if (!token && !holding) pinInput.focus();
 });
+
+$("#naming form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const name = e.target.elements.name.value.trim();
+  if (name && token) enter(name);
+});
+
+function enter(name) {
+  setName(name);
+  $("#naming").hidden = true; $("#chat").hidden = false;
+  title();
+  $("#text").focus();
+  connect();
+}
+
+$("#exit").addEventListener("click", () => {
+  if (pending.size && !confirm("まだ送れていない発言があります。退室しますか？")) return;
+  leave();
+  kick("");
+});
+/** 鍵をサーバー側でも無効にする。ページを閉じる時にも届くよう keepalive を付ける */
+function leave() {
+  if (token) fetch(`${base}/leave`, { method: "POST", headers: auth(), keepalive: true }).catch(() => {});
+}
 
 /** PIN を続けて間違えた時に、残り秒数を出して入力を止める（サーバー側でも止めている） */
 let holding = 0;
 function hold(seconds) {
-  const form = $("#join"), pin = form.elements.pin, submit = form.querySelector("button");
   const until = Date.now() + seconds * 1000;
   const tick = () => {
     const left = Math.ceil((until - Date.now()) / 1000);
-    if (left > 0) {
-      form.querySelector(".error").textContent = `PIN を 3 回続けて間違えました。あと ${left} 秒お待ちください。`;
-      return;
-    }
+    if (left > 0) { gateError.textContent = `TRY AGAIN IN ${left}`; return; }
     clearInterval(holding); holding = 0;
-    pin.disabled = submit.disabled = false;
-    form.querySelector(".error").textContent = "";
-    pin.focus();
+    pinInput.disabled = false;
+    gateError.textContent = "";
+    pinInput.focus();
   };
-  pin.disabled = submit.disabled = true;
+  pinInput.disabled = true;
   clearInterval(holding);
   holding = setInterval(tick, 250);
   tick();
+}
+
+/** 削除された部屋の鍵と名前を、ブラウザから消す */
+function forget() {
+  store.remove(KEY_KEY); store.remove(NAME_KEY);
 }
 
 /** 入室の画面に戻す。表示中の発言も消す */
 function kick(message) {
   token = null; epoch++; lastId = 0; oldestId = null; unread = 0;
   clearTimeout(retryTimer);
+  const socket = ws;
+  ws = null;
+  socket?.close();
   seen.clear(); pending.clear(); known.clear(); setReply(null); jumpTo = null; closeNotices(); title();
   for (const url of images.values()) url.then(URL.revokeObjectURL, () => {});
   images.clear();
   $("#list").replaceChildren(); $("#waiting").replaceChildren();
   $("#viewer").close();
-  $("#chat").hidden = true; $("#gate").hidden = false;
-  $("#join .error").textContent = message;
-  $("#join [name=pin]").focus();
+  $("#text").value = ""; grow(); status("");
+  $("#chat h1").textContent = "";
+  $("#chat").hidden = $("#naming").hidden = true; $("#gate").hidden = false;
+  gateError.textContent = message;
+  pinInput.focus();
 }
 
 // 「戻る」で復元されたページは、PIN を入れずに中身が見えてしまうので読み直す
 addEventListener("pageshow", (e) => { if (e.persisted) location.reload(); });
 addEventListener("pagehide", () => {
   closeNotices();
-  if (token) fetch(`${base}/leave`, { method: "POST", headers: auth(), keepalive: true }).catch(() => {});
+  leave();
 });
 
 const auth = () => ({ Authorization: `Bearer ${token}` });
@@ -167,8 +206,8 @@ function connect() {
     ws = null;
     socket.close();
     if (!token) return;
-    if (code === 4401) return kick("もう一度 PIN を入力してください。");
-    if (code === 4404) return kick("このチャットは削除されました。");
+    if (code === 4401) return kick("");
+    if (code === 4404) { forget(); return kick("NOT AVAILABLE"); }
     status("接続が切れました。つなぎ直しています…");
     retryTimer = setTimeout(connect, Math.min(30_000, 1000 * 2 ** retry++));
   }
@@ -505,7 +544,7 @@ async function sendImages(files) {
       reply = undefined;
       if (!token) return;
       const res = await fetch(`${base}/image?cid=${cid}`, { method: "POST", headers: { ...auth(), "X-Message": body }, body: data });
-      if (res.status === 401) return kick("もう一度 PIN を入力してください。");
+      if (res.status === 401) return kick("");
       if (!res.ok) throw new Error("画像を送れませんでした。");
     } catch (e) {
       const p = pending.get(cid);
@@ -589,7 +628,7 @@ function closeNotices() {
   open = [];
   worker?.getNotifications({ tag: location.pathname }).then((list) => list.forEach((n) => n.close()), () => {});
 }
-function title() { document.title = unread ? `(${unread}) チャット` : "チャット"; }
+function title() { document.title = !token ? GATE_TITLE : unread ? `(${unread}) チャット` : "チャット"; }
 function seenAll() {
   if (!looking()) return;
   if (unread) { unread = 0; title(); closeNotices(); }

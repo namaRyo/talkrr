@@ -4,18 +4,23 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <meta name="robots" content="noindex">
-<title>チャット</title>
-<link rel="icon" href="/icon.svg">
+<title>ENTER PIN</title>
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="/style.css">
 <script type="module" src="/room.js"></script>
 </head>
 <body>
 <main id="gate" class="gate">
-  <form id="join" autocomplete="off">
-    <label>名前<input name="name" maxlength="20" required></label>
-    <label>PIN<input name="pin" class="pin" type="text" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required autocomplete="off"></label>
-    <button class="primary">入室</button>
+  <form id="join" autocomplete="off" novalidate>
+    <label for="pin">ENTER PIN</label>
+    <input id="pin" name="pin" class="pin" type="text" inputmode="numeric" maxlength="4" autocomplete="off" autofocus>
     <p class="error" role="alert"></p>
+  </form>
+</main>
+<main id="naming" class="gate" hidden>
+  <form autocomplete="off">
+    <label>名前<input name="name" maxlength="20" required></label>
+    <button class="primary">入室</button>
   </form>
 </main>
 <main id="chat" hidden>
@@ -23,6 +28,7 @@
     <h1></h1>
     <button id="rename" type="button" title="名前を変更"></button>
     <button id="notify" type="button" aria-pressed="false">通知 オフ</button>
+    <button id="exit" type="button">退室</button>
   </header>
   <div id="log" role="log" tabindex="0" aria-label="発言">
     <button id="older" type="button" hidden>前の発言を読み込む</button>
