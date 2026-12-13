@@ -6,6 +6,8 @@
   // 公開先はこのドメインだけにする（DNS と証明書は、公開の時に Cloudflare が用意する）
   "routes": [{ "pattern": "talkrr.ikuyama.net", "custom_domain": true }],
   "workers_dev": false,
+  // 手元では本番のドメインを名乗らせない（https への転送が働いてしまう）
+  "dev": { "host": "localhost" },
   "preview_urls": false,
   // URL がログに残らないように、ログの保存はしない
   "observability": { "enabled": false },

@@ -20,6 +20,11 @@ const json = (body: unknown, status = 200, headers: Record<string, string> = {})
 export default {
   async fetch(request, env): Promise<Response> {
     const url = new URL(request.url);
+    // 暗号化されない接続は使わせない（手元での開発は除く）
+    if (url.protocol === "http:" && !["localhost", "127.0.0.1"].includes(url.hostname)) {
+      url.protocol = "https:";
+      return new Response(null, { status: 308, headers: { Location: url.href } });
+    }
     const response = await route(request, env, url);
     if (response.status === 101) return response;
     const out = new Response(response.body, response);
