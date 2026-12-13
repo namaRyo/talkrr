@@ -1,3 +1,5 @@
+import { qrcode } from "/qrcode.js";
+
 const $ = (s) => document.querySelector(s);
 const ERRORS = {
   bad: "パスワードが違います。",
@@ -22,7 +24,7 @@ async function api(path, method = "GET", body) {
 function show(loggedIn) {
   $("#gate").hidden = loggedIn;
   $("#admin").hidden = !loggedIn;
-  if (!loggedIn) { $("#rooms").replaceChildren(); $("#login input").focus(); }
+  if (!loggedIn) { qr.close(); $("#rooms").replaceChildren(); $("#login input").focus(); }
 }
 
 function button(label, onClick, className = "") {
@@ -57,6 +59,7 @@ async function load() {
         b.textContent = "コピーしました";
         setTimeout(() => (b.textContent = "URL をコピー"), 1500);
       }),
+      button("QR コード", () => showQr(r.name, url)),
       button("PIN を変更", async () => {
         const pin = prompt(`「${r.name}」の新しい PIN（数字 4 桁）\n入室中の人も、新しい PIN の入力が必要になります。`);
         if (pin === null) return;
@@ -73,6 +76,45 @@ async function load() {
     return li;
   }));
 }
+
+// ---- QR コード（URL を外に出さないよう、ブラウザの中だけで作る） ----
+
+const qr = $("#qr"), canvas = $("#qr canvas");
+let qrFile = null;
+
+async function showQr(name, url) {
+  const code = qrcode(0, "M");
+  code.addData(url);
+  code.make();
+  // 読み取りには、まわりに 4 マス分の余白が要る
+  const n = code.getModuleCount(), cell = 12, margin = 4;
+  canvas.width = canvas.height = (n + margin * 2) * cell;
+  const c = canvas.getContext("2d");
+  c.fillStyle = "#fff"; c.fillRect(0, 0, canvas.width, canvas.height);
+  c.fillStyle = "#000";
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    if (code.isDark(y, x)) c.fillRect((x + margin) * cell, (y + margin) * cell, cell, cell);
+  }
+  $("#qr-name").textContent = name;
+  const blob = await new Promise((ok) => canvas.toBlob(ok, "image/png"));
+  qrFile = new File([blob], "chat-qr.png", { type: "image/png" });
+  $("#qr-share").hidden = !navigator.canShare?.({ files: [qrFile] });
+  qr.showModal();
+}
+
+$("#qr-share").addEventListener("click", async () => {
+  try { await navigator.share({ files: [qrFile] }); } catch (e) {
+    if (e.name !== "AbortError") alert("共有できませんでした。「画像を保存」を使ってください。");
+  }
+});
+$("#qr-save").addEventListener("click", () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(qrFile); a.download = qrFile.name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+});
+$("#qr-close").addEventListener("click", () => qr.close());
+qr.addEventListener("click", (e) => { if (e.target === qr) qr.close(); });
 
 function onSubmit(form, errorEl, fn) {
   form.addEventListener("submit", async (e) => {

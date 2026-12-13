@@ -67,3 +67,8 @@ footer { border-top: 1px solid var(--line); padding: .6rem 1rem calc(.6rem + env
 #rooms li { padding: 1rem 0; border-top: 1px solid var(--line); display: grid; gap: .5rem; }
 #rooms a { overflow-wrap: anywhere; color: var(--accent); font-size: .9rem; }
 .row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+
+#qr { width: min(22rem, calc(100vw - 2rem)); border: 1px solid var(--line); border-radius: 12px; padding: 1.25rem; background: var(--panel); color: var(--text); }
+#qr::backdrop { background: rgb(0 0 0 / .5); }
+#qr h1 { overflow-wrap: anywhere; }
+#qr canvas { display: block; width: 100%; height: auto; margin: 1rem 0; border-radius: 6px; }

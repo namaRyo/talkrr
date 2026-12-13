@@ -2,7 +2,7 @@
 
 ブラウザだけで使う、PIN つきの秘密のチャット。Cloudflare Workers と Durable Objects だけで動く（R2・D1 は不要）。
 
-- `/admin` 管理画面。チャットの作成・PIN の変更・削除
+- `/admin` 管理画面。チャットの作成・QR コードの表示・PIN の変更・削除
 - `/r/<22 文字>` チャット。開くたびに PIN 4 桁が要る
 
 ## 決まりごと
@@ -12,6 +12,10 @@
 - 画像は縮小して送る。位置情報などは落ちる（GIF はそのまま）。1 枚 1.9MB まで。
 - 通知はページを開いている間だけ。内容と名前は出さない。
 - 端から端までの暗号化はしていない。Cloudflare の管理者は、保存された発言を読める。
+
+## 同梱しているもの
+
+- `public/qrcode.js`: [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) 2.0.4（MIT）の `dist/qrcode.mjs` をそのまま置いたもの
 
 ## 開発
 

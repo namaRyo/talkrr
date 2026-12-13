@@ -32,5 +32,15 @@
     <ul id="rooms"></ul>
   </section>
 </main>
+<dialog id="qr" aria-labelledby="qr-name">
+  <h1 id="qr-name"></h1>
+  <canvas role="img" aria-label="チャットの URL の QR コード"></canvas>
+  <p class="sub">PIN は含まれていません。別の方法で伝えてください。</p>
+  <div class="row">
+    <button id="qr-share" type="button" class="primary" hidden>共有</button>
+    <button id="qr-save" type="button">画像を保存</button>
+    <button id="qr-close" type="button">閉じる</button>
+  </div>
+</dialog>
 </body>
 </html>
