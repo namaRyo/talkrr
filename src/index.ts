@@ -42,7 +42,7 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
     const origin = request.headers.get("Origin");
     if (origin && origin !== url.origin) return json({ error: "origin" }, 403);
     if (path.startsWith("/api/admin/")) return admin(request, env, url, who);
-    const m = path.match(/^\/api\/r\/([\w-]{22})\/(join|leave|ws|image)(?:\/([\w-]{22}))?$/);
+    const m = path.match(/^\/api\/r\/([\w-]{22})\/(join|leave|ws|image|push)(?:\/([\w-]{22}))?$/);
     if (m) return room(request, env, url, who, m[1], m[2], m[3]);
     return json({ error: "not_found" }, 404);
   }
@@ -139,6 +139,11 @@ async function room(request: Request, env: Env, url: URL, who: string, id: strin
   if (action === "leave" && method === "POST" && !imageId) {
     await stub.leave(token);
     return json({ ok: true });
+  }
+  if (action === "push" && (method === "POST" || method === "DELETE") && !imageId) {
+    const endpoint = str((await body(request)).endpoint, 1001);
+    const r = await (method === "POST" ? stub.subscribe(token, endpoint) : stub.unsubscribe(token, endpoint));
+    return r === "ok" ? json({ ok: true }) : json({ error: r }, { auth: 401, endpoint: 400, full: 409 }[r]);
   }
   if (action === "image" && method === "POST" && !imageId) {
     const cid = url.searchParams.get("cid");

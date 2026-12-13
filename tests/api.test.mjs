@@ -2,6 +2,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
 import { fromBase64, keyFromHash, newKey, openKey } from "../public/crypto.js";
@@ -10,10 +11,19 @@ import { linkify } from "../public/linkify.js";
 const PORT = 8799, B = `http://127.0.0.1:${PORT}`, PASSWORD = "test-password";
 const dir = mkdtempSync(joinPath(tmpdir(), "talkrr-"));
 let server, cookie;
+const pushed = [];
+const pushServer = createServer((req, res) => {
+  let body = "";
+  req.on("data", (d) => (body += d)).on("end", () => {
+    pushed.push({ url: req.url, method: req.method, headers: req.headers, body });
+    res.writeHead(req.url === "/gone" ? 410 : 201).end();
+  });
+});
 
 before(async () => {
+  await new Promise((r) => pushServer.listen(0, "127.0.0.1", r));
   server = spawn(process.execPath, ["node_modules/wrangler/bin/wrangler.js", "dev", "--port", PORT, "--ip", "127.0.0.1",
-    "--persist-to", dir, "--var", `ADMIN_PASSWORD:${PASSWORD}`], { stdio: "pipe" });
+    "--persist-to", dir, "--var", `ADMIN_PASSWORD:${PASSWORD}`, "--var", `PUSH_TEST_ORIGIN:http://127.0.0.1:${pushServer.address().port}`], { stdio: "pipe" });
   let out = "";
   server.stdout.on("data", (d) => (out += d)); server.stderr.on("data", (d) => (out += d));
   for (let i = 0; ; i++) {
@@ -27,6 +37,7 @@ before(async () => {
   cookie = r.headers.get("set-cookie").split(";")[0];
 });
 after(async () => {
+  pushServer.close();
   if (server.exitCode === null) { server.kill("SIGINT"); await new Promise((r) => server.once("exit", r)); }
   rmSync(dir, { recursive: true, force: true });
 });
@@ -173,28 +184,55 @@ test("URL の鍵がないと、PIN が正しくても入れず、PIN の当た�
   assert.equal((await admin("rooms", { name: "x", pin: "1234" })).status, 400);
 });
 
-test("画面を隠している間は、新着の有無だけが届き、発言も画像も読めない", async () => {
-  const id = await newRoom(), token = await tokenOf(id, "1234", "A");
-  const a = open(id, token), b = open(id, await tokenOf(id, "1234", "B"));
-  await Promise.all([a.opened, b.opened]);
-  a.send({ t: "watch" });
-  a.send({ t: "history" });
-  a.send({ t: "send", cid: "cid-00001", body: await K.seal("x") });
-  const say = async (cid) => { b.send({ t: "send", cid, body: await K.seal("x") }); return b.next(); };
+test("通知: 本人以外の登録先にだけ、中身のない署名付きの合図を送る", async () => {
+  const id = await newRoom(), joined = await (await enter(id, "1234", "A")).json();
+  const tb = await tokenOf(id, "1234", "B");
+  const b = open(id, tb);
+  await b.opened;
+  const push = (token, endpoint, method = "POST") => post(`/api/r/${id}/push`, { endpoint }, { Authorization: `Bearer ${token}` }, method);
+  const E = (name) => `http://127.0.0.1:${pushServer.address().port}/${name}`;
+  assert.equal((await push("bad", E("a"))).status, 401);
+  for (const bad of ["http://fcm.googleapis.com/x", "https://evil.example/x", "https://fcm.googleapis.com.evil.example/", "https://evilgoogleapis.com/", "https://a@fcm.googleapis.com/", "", "x"]) {
+    assert.equal((await push(joined.token, bad)).status, 400, bad);
+  }
+  assert.equal((await push(joined.token, "https://fcm.googleapis.com/fcm/send/x")).status, 200);
+  assert.equal((await push(joined.token, "https://fcm.googleapis.com/fcm/send/x", "DELETE")).status, 200);
+  for (const n of ["a", "gone"]) assert.equal((await push(joined.token, E(n))).status, 200);
+  assert.equal((await push(tb, E("b"))).status, 200);
+  pushed.length = 0;
+  const say = async (cid) => { b.send({ t: "send", cid, body: await K.seal("x") }); await b.next(); await new Promise((r) => setTimeout(r, 700)); };
+  await say("cid-00001");
+  assert.deepEqual(pushed.map((p) => p.url).sort(), ["/a", "/gone"]);
+  const p = pushed.find((x) => x.url === "/a");
+  assert.deepEqual([p.method, p.body, p.headers.urgency, p.headers.ttl], ["POST", "", "high", "86400"]);
+  const [, jwt, k] = p.headers.authorization.match(/^vapid t=([^,]+), k=(.+)$/);
+  assert.equal(k, joined.pushKey);
+  const [h, c, s] = jwt.split(".");
+  const key = await crypto.subtle.importKey("raw", fromBase64(k), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+  assert.ok(await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, fromBase64(s), new TextEncoder().encode(`${h}.${c}`)));
+  const claims = JSON.parse(Buffer.from(c, "base64url"));
+  assert.equal(claims.aud, new URL(E("a")).origin);
+  assert.ok(claims.exp * 1000 > Date.now() && claims.exp * 1000 < Date.now() + 24 * 3600_000);
+  // 退室しても届く。無効になった登録は消える
+  await post(`/api/r/${id}/leave`, {}, { Authorization: `Bearer ${joined.token}` });
+  pushed.length = 0;
   await say("cid-00002");
-  assert.deepEqual(await a.next(), { t: "new" });
-  const { iv, data } = await K.sealBytes(PNG);
-  const up = await fetch(`${B}/api/r/${id}/image?cid=cid-00003`, { method: "POST", body: data, headers: { Authorization: `Bearer ${token}`, "X-Message": await K.seal({ iv }) } });
-  assert.equal(up.status, 401);
-  assert.equal((await fetch(`${B}/api/r/${id}/image/${"A".repeat(22)}`, { headers: { Authorization: `Bearer ${token}` } })).status, 401);
-  // つなぎ直しても、元の権限には戻らない
-  a.close();
-  const a2 = open(id, token);
-  await a2.opened;
-  a2.send({ t: "history" });
-  assert.equal((await say("cid-00004")).m.id, 2);
-  assert.deepEqual(await a2.next(), { t: "new" });
-  a2.close(); b.close();
+  assert.deepEqual(pushed.map((x) => x.url), ["/a"]);
+  // 解除と PIN の変更で止まる
+  const a2 = await (await enter(id, "1234", "A")).json();
+  assert.equal(a2.pushKey, joined.pushKey);
+  assert.equal((await push(a2.token, E("a"), "DELETE")).status, 200);
+  pushed.length = 0;
+  await say("cid-00003");
+  assert.equal(pushed.length, 0);
+  await push(a2.token, E("a"));
+  await admin(`rooms/${id}`, { pin: "9999" }, "PATCH");
+  const c2 = open(id, await tokenOf(id, "9999", "B"));
+  await c2.opened;
+  c2.send({ t: "send", cid: "cid-00004", body: await K.seal("x") });
+  await c2.next(); await new Promise((r) => setTimeout(r, 500));
+  assert.equal(pushed.length, 0);
+  c2.close();
 });
 
 test("サーバーの保存ファイルに平文が残らない", async () => {

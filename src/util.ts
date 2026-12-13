@@ -3,6 +3,8 @@ export interface Env {
   ROOM: DurableObjectNamespace<import("./room").Room>;
   REGISTRY: DurableObjectNamespace<import("./registry").Registry>;
   ADMIN_PASSWORD?: string;
+  /** テストの時だけ、通知の宛先として認めるサーバー */
+  PUSH_TEST_ORIGIN?: string;
 }
 
 /** 推測できないランダムな文字列（16 バイト = 128 ビット → 22 文字） */

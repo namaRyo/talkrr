@@ -1,4 +1,4 @@
-import { keyFromHash, openKey } from "/crypto.js";
+import { fromBase64, keyFromHash, openKey } from "/crypto.js";
 import { linkify } from "/linkify.js";
 
 const $ = (s) => document.querySelector(s);
@@ -14,7 +14,7 @@ const store = {
 // PIN と入室の鍵はメモリだけに置く。開き直すと消えるので、毎回 PIN が要る
 let token = null;
 let joined = false; // 発言を表示している間だけ true
-let watching = null; // 画面を隠している間の、新着の有無だけを受け取る鍵
+let pushKey = ""; // 通知の登録に使う、この部屋の公開鍵
 let draft = "";
 let ws = null;
 let lastId = 0;
@@ -107,9 +107,8 @@ $("#join").addEventListener("submit", async (e) => {
     });
     const data = await res.json();
     if (res.ok) {
-      leave(); // 隠れていた間の鍵は、ここで捨てる
-      disconnect(); watching = null;
       token = data.token;
+      pushKey = data.pushKey;
       store.set(KEY_KEY, keyText); // 正しい鍵だと確かめられた時だけ保存する
       $("#chat h1").textContent = data.room;
       $("#gate").hidden = true;
@@ -144,6 +143,8 @@ function enter(name) {
   $("#waiting").append(...[...pending.values()].map((p) => p.el));
   $("#text").focus();
   connect();
+  closeNotices();
+  if (notifyOn) subscribe().catch(console.error); // 登録は切れることがあるので、入室のたびに確かめる
 }
 let entered = [];
 /** 入室しているならすぐに、ロック中なら PIN を入れた後に進む */
@@ -156,8 +157,7 @@ $("#exit").addEventListener("click", () => {
 });
 /** 鍵をサーバー側でも無効にする。ページを閉じる時にも届くよう keepalive を付ける */
 function leave() {
-  const t = token ?? watching;
-  if (t) fetch(`${base}/leave`, { method: "POST", headers: { Authorization: `Bearer ${t}` }, keepalive: true }).catch(() => {});
+  if (token) fetch(`${base}/leave`, { method: "POST", headers: auth(), keepalive: true }).catch(() => {});
 }
 
 /** PIN を続けて間違えた時に、残り秒数を出して入力を止める（サーバー側でも止めている） */
@@ -181,6 +181,7 @@ function hold(seconds) {
 /** 削除された部屋の鍵と名前を、ブラウザから消す */
 function forget() {
   for (const k of [KEY_KEY, NAME_KEY, LOCK_KEY, NOTIFY_KEY]) store.remove(k);
+  registration().then((r) => r && Promise.all([r.unregister(), removeRoomName()])).catch(() => {});
 }
 
 function disconnect() {
@@ -209,22 +210,15 @@ function gate(message = "") {
 /** 退室。残していたものもすべて捨てる */
 function kick(message) {
   disconnect();
-  watching = null;
-  closeNotices();
   gate(message);
   pending.clear(); entered = []; draft = "";
 }
 
-/** 自動退室。画面が隠れたら、PIN の入力からやり直しにする。通知がオンなら、新着の有無だけは受け取り続ける */
+/** 自動退室。画面が隠れたら、PIN の入力からやり直しにする */
 function lock() {
   if (!token) return;
-  if (joined && notifyOn) {
-    watching = token;
-    if (!send({ t: "watch" })) reconnectLater();
-  } else {
-    leave();
-    disconnect();
-  }
+  leave();
+  disconnect();
   gate();
 }
 document.addEventListener("visibilitychange", () => {
@@ -234,10 +228,7 @@ document.addEventListener("visibilitychange", () => {
 
 // 「戻る」で復元されたページは、PIN を入れずに中身が見えてしまうので読み直す
 addEventListener("pageshow", (e) => { if (e.persisted) location.reload(); });
-addEventListener("pagehide", () => {
-  closeNotices();
-  leave();
-});
+addEventListener("pagehide", leave);
 
 const auth = () => ({ Authorization: `Bearer ${token}` });
 
@@ -245,7 +236,7 @@ const auth = () => ({ Authorization: `Bearer ${token}` });
 
 function connect() {
   clearTimeout(retryTimer);
-  const socket = new WebSocket(`${location.origin.replace(/^http/, "ws")}${base}/ws`, ["talkrr", watching ?? token]);
+  const socket = new WebSocket(`${location.origin.replace(/^http/, "ws")}${base}/ws`, ["talkrr", token]);
   ws = socket;
   let alive = true;
   const beat = setInterval(() => {
@@ -260,19 +251,15 @@ function connect() {
     if (ws !== socket) return;
     ws = null;
     socket.close();
-    if (!token && !watching) return;
-    if (code === 4401) { // PIN が変わったなど
-      watching = null;
-      return gate(gateError.textContent);
-    }
+    if (!token) return;
+    if (code === 4401) return gate(); // PIN が変わったなど
     if (code === 4404) { forget(); return kick("NOT AVAILABLE"); }
-    if (joined) status("接続が切れました。つなぎ直しています…");
+    status("接続が切れました。つなぎ直しています…");
     reconnectLater();
   }
   socket.onclose = (e) => drop(e.code);
   socket.onopen = () => {
     retry = 0;
-    if (watching) return send({ t: "watch" });
     status(""); jumpTo = null;
     if (oldestId === null) send({ t: "history" });
     else send({ t: "sync", after: lastId });
@@ -283,11 +270,6 @@ function connect() {
     if (e.data === "pong" || ws !== socket) return;
     const d = JSON.parse(e.data);
     if (d.t === "bye") return drop(d.code);
-    if (watching) { // ロック中。発言が届いても開かない
-      if ((d.t === "new" || (d.t === "msg" && !d.m.mine)) && !looking()) notice();
-      return;
-    }
-    if (d.t === "new") return;
     if (d.t === "sync" && d.more) send({ t: "sync", after: d.list.at(-1).id });
     // 復号には時間がかかるので、届いた順に 1 つずつ処理する
     const started = epoch;
@@ -320,7 +302,7 @@ function send(o) {
   ws.send(JSON.stringify(o));
   return true;
 }
-function reconnectNow() { if ((joined || watching) && !ws) { retry = 0; connect(); } }
+function reconnectNow() { if (joined && !ws) { retry = 0; connect(); } }
 addEventListener("online", reconnectNow);
 
 function status(text) {
@@ -438,7 +420,7 @@ function receive(list) {
   }
   days();
   if (stick || mine) toBottom();
-  if (others && !looking()) { unread += others; title(); notice(); }
+  if (others && !looking()) { unread += others; title(); }
 }
 
 /** 送信中の仮表示を消す */
@@ -667,48 +649,88 @@ async function shrink(file) {
   throw new Error("画像が大きすぎます。");
 }
 
-// ---- 通知（ページを開いている間だけ） ----
+// ---- 通知（プッシュ。ページを閉じていても届く） ----
 
 const looking = () => !document.hidden && document.hasFocus();
-const supported = "Notification" in window;
+const supported = "Notification" in window && "serviceWorker" in navigator && "PushManager" in window;
 let notifyOn = supported && Notification.permission === "granted" && store.get(NOTIFY_KEY) === "on";
-let worker = null;
-let open = [];
-if (supported && "serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js").then(() => navigator.serviceWorker.ready).then((r) => (worker = r), () => {});
+
+// Service Worker を部屋ごとに分けて登録する。通知に中身がなくても、どの部屋のものか分かる
+const SCOPE = `/r/${ROOM_ID}`;
+async function registration() {
+  if (!supported) return null;
+  const all = await navigator.serviceWorker.getRegistrations();
+  return all.find((r) => new URL(r.scope).pathname === SCOPE) ?? null;
+}
+
+async function activeWorker() {
+  for (const r of await navigator.serviceWorker.getRegistrations()) {
+    if (new URL(r.scope).pathname === "/") await r.unregister(); // 前の版のもの
+  }
+  const reg = await navigator.serviceWorker.register("/sw.js", { scope: SCOPE });
+  const worker = reg.active ?? reg.waiting ?? reg.installing;
+  if (worker.state !== "activated") await new Promise((ok, ng) => {
+    worker.addEventListener("statechange", () => {
+      if (worker.state === "activated") ok();
+      if (worker.state === "redundant") ng(new Error("Service Worker を準備できない"));
+    });
+  });
+  return reg;
+}
+
+/** 通知に出す部屋の名前。Service Worker からも読める場所に置く */
+const saveRoomName = async (name) => (await caches.open("rooms")).put(`${SCOPE}/name`, new Response(name));
+const removeRoomName = async () => (await caches.open("rooms")).delete(`${SCOPE}/name`);
+
+const pushApi = async (method, endpoint) => {
+  const r = await fetch(`${base}/push`, { method, headers: { ...auth(), "Content-Type": "application/json" }, body: JSON.stringify({ endpoint }) });
+  if (!r.ok) throw new Error(`通知の登録 ${r.status}`);
+};
+
+async function subscribe() {
+  const name = $("#chat h1").textContent;
+  if (name) await saveRoomName(name);
+  const reg = await activeWorker();
+  const sub = await reg.pushManager.getSubscription() ??
+    await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: fromBase64(pushKey) });
+  // 待っている間に隠れてロックされたり、オフにされたりしたら、ここでは登録しない（次の入室で登録する）
+  if (joined && notifyOn) await pushApi("POST", sub.endpoint);
+}
+
+async function unsubscribe() {
+  await removeRoomName();
+  const reg = await registration();
+  const sub = await reg?.pushManager.getSubscription();
+  if (!sub) return;
+  if (joined) await pushApi("DELETE", sub.endpoint).catch(() => {});
+  await sub.unsubscribe(); // サーバーに届かなくても、これで通知は来なくなる
 }
 
 $("#notify").checked = notifyOn;
 $("#notify").addEventListener("change", async (e) => {
   const input = e.target;
-  let refused = "";
-  if (input.checked) {
-    if (!supported) refused = "このブラウザでは通知を使えません。";
-    else if (Notification.permission !== "granted" && (await Notification.requestPermission()) !== "granted") {
-      refused = "ブラウザの設定で、このサイトの通知が許可されていません。";
-    }
+  const set = (on) => { notifyOn = input.checked = on; store.set(NOTIFY_KEY, on ? "on" : "off"); };
+  if (!input.checked) {
+    set(false);
+    closeNotices();
+    return unsubscribe().catch(console.error);
   }
-  if (refused) input.checked = false;
-  notifyOn = input.checked;
-  store.set(NOTIFY_KEY, notifyOn ? "on" : "off");
-  if (!notifyOn) closeNotices();
-  if (refused) alert(refused);
+  if (!supported) { set(false); return alert("このブラウザでは通知を使えません。"); }
+  if (Notification.permission !== "granted" && (await Notification.requestPermission()) !== "granted") {
+    set(false);
+    return alert("このサイトの通知が許可されていません。\nアドレスバーの左のアイコン →「権限」→「通知」をオンにして、ページを読み込み直してください。");
+  }
+  set(true);
+  input.disabled = true;
+  try { await subscribe(); } catch (err) {
+    console.error(err);
+    if (joined) { set(false); alert("通知を登録できませんでした。もう一度試してください。"); }
+  }
+  input.disabled = false;
 });
 
-/** 何の知らせか分からないように、サイトの名前だけを出す */
-async function notice() {
-  if (!notifyOn) return;
-  const options = { tag: location.pathname, renotify: true, data: location.pathname };
-  try {
-    const n = new Notification("talkrr", options);
-    n.onclick = () => { window.focus(); n.close(); };
-    open.push(n);
-  } catch { await worker?.showNotification("talkrr", options).catch(() => {}); }
-}
 function closeNotices() {
-  for (const n of open) n.close();
-  open = [];
-  worker?.getNotifications({ tag: location.pathname }).then((list) => list.forEach((n) => n.close()), () => {});
+  registration().then((r) => r?.getNotifications()).then((list) => list?.forEach((n) => n.close()), () => {});
 }
 function title() { document.title = !token ? GATE_TITLE : unread ? `(${unread}) talkrr` : "talkrr"; }
 function seenAll() {

@@ -1,12 +1,27 @@
-// Android の Chrome は、Service Worker を通さないと通知を出せない。
-// プッシュ通知は使わないので、ページを閉じれば通知は来ない。キャッシュもしない。
+// 部屋ごとに、その部屋の URL を範囲（scope）にして登録する。通知がオンの部屋だけで使う。
+const room = new URL(self.registration.scope).pathname;
+
+async function pages() {
+  const all = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  return all.filter((p) => new URL(p.url).pathname === room);
+}
+
+self.addEventListener("install", () => self.skipWaiting());
+
+// 合図には中身がない。部屋の名前は、通知をオンにした時に端末へ保存したもの（room.js の saveRoomName）を使う
+self.addEventListener("push", (event) => {
+  event.waitUntil((async () => {
+    if ((await pages()).some((p) => p.focused && p.visibilityState === "visible")) return;
+    const name = await caches.match(`${room}/name`).then((r) => r?.text(), () => "");
+    await self.registration.showNotification(name ? `talkrr ${name}` : "talkrr", { tag: room, renotify: true });
+  })());
+});
+
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   event.waitUntil((async () => {
-    const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    const page = pages.find((p) => new URL(p.url).pathname === event.notification.data);
-    // どちらの場合も、PIN の入力から始まる
+    const [page] = await pages();
     if (page) await page.focus();
-    else await self.clients.openWindow(event.notification.data);
+    else await self.clients.openWindow(room); // 鍵はブラウザに保存してあるので、# はなくてよい
   })());
 });
