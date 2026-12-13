@@ -21,6 +21,9 @@ let unread = 0;
 let epoch = 0; // 退室するたびに増やし、復号中だった発言を捨てる
 const pending = new Map(); // cid -> { body, el }。body は暗号文
 const seen = new Set();
+const known = new Map(); // 番号 -> 表示済みの発言。引用の表示に使う
+let replyTo = null;
+let jumpTo = null;
 
 // ---- 鍵 ----
 
@@ -125,7 +128,7 @@ function hold(seconds) {
 function kick(message) {
   token = null; epoch++; lastId = 0; oldestId = null; unread = 0;
   clearTimeout(retryTimer);
-  seen.clear(); pending.clear(); closeNotices(); title();
+  seen.clear(); pending.clear(); known.clear(); setReply(null); jumpTo = null; closeNotices(); title();
   for (const url of images.values()) url.then(URL.revokeObjectURL, () => {});
   images.clear();
   $("#list").replaceChildren(); $("#waiting").replaceChildren();
@@ -171,7 +174,7 @@ function connect() {
   }
   socket.onclose = (e) => drop(e.code);
   socket.onopen = () => {
-    retry = 0; status("");
+    retry = 0; status(""); jumpTo = null;
     if (oldestId === null) send({ t: "history" });
     else send({ t: "sync", after: lastId });
     for (const [cid, p] of pending) if (p.body) send({ t: "send", cid, body: p.body });
@@ -198,10 +201,11 @@ async function decrypt(m) {
   try {
     const v = await (await keyReady).open(m.body);
     const name = String(v.name ?? "").slice(0, 20);
-    if (!m.image) return { ...m, name, text: String(v.text ?? "") };
+    const reply = quoted(v.reply);
+    if (!m.image) return { ...m, name, reply, text: String(v.text ?? "") };
     const size = (n) => Math.min(20000, Math.max(1, Number(n) || 1));
-    return { ...m, name, w: size(v.w), h: size(v.h), type: IMAGE_TYPES.includes(v.type) ? v.type : "image/jpeg", iv: String(v.iv) };
-  } catch { return { ...m, image: null, name: "", text: "（この発言は復号できません）" }; }
+    return { ...m, name, reply, w: size(v.w), h: size(v.h), type: imageType(v.type), iv: String(v.iv) };
+  } catch { return { ...m, broken: true, image: null, name: "", text: "（この発言は復号できません）" }; }
 }
 const send = (o) => ws?.readyState === 1 && ws.send(JSON.stringify(o));
 function reconnectNow() { if (token && !ws) { retry = 0; connect(); } }
@@ -210,6 +214,67 @@ addEventListener("online", reconnectNow);
 function status(text) {
   $("#status").textContent = text;
   $("#status").hidden = !text;
+}
+
+// ---- 引用返信 ----
+
+const imageType = (t) => (IMAGE_TYPES.includes(t) ? t : "image/jpeg");
+
+/** 発言に付ける引用。元の発言が読み込まれていなくても出せるように、要点も一緒に送る（暗号化の対象） */
+function quoteOf(m) {
+  const q = { id: m.id, name: m.name };
+  return m.image ? { ...q, image: m.image, iv: m.iv, type: m.type } : { ...q, text: m.text.slice(0, 100) };
+}
+
+/** 届いた引用の形を確かめる */
+function quoted(q) {
+  if (!q || !Number.isSafeInteger(q.id)) return null;
+  const out = { id: q.id, name: String(q.name ?? "").slice(0, 20) };
+  if (/^[\w-]{22}$/.test(q.image)) return { ...out, image: q.image, iv: String(q.iv), type: imageType(q.type) };
+  return { ...out, text: String(q.text ?? "").slice(0, 100) };
+}
+
+function quoteBox(reply, tag = "button") {
+  // 手元に元の発言があればそちらを出す（引用を書き換えて送られても、だまされない）
+  const orig = known.get(reply.id);
+  const q = orig ? quoteOf(orig) : reply;
+  const box = node(tag, "quote"), words = node("div");
+  words.append(node("strong", "", q.name), node("span", "", q.image ? "画像" : q.text));
+  if (q.image) {
+    const img = node("img");
+    img.alt = "";
+    loadImage(q).then((url) => { img.src = url; box.prepend(img); }, () => {});
+  }
+  box.append(words);
+  if (tag === "button") {
+    box.type = "button"; box.title = "元の発言へ";
+    box.addEventListener("click", () => jump(reply.id));
+  }
+  return box;
+}
+
+function setReply(m) {
+  replyTo = m ? quoteOf(m) : null;
+  $("#replying").hidden = !m;
+  $("#reply-preview").replaceChildren(...(m ? [quoteBox(replyTo, "div")] : []));
+}
+$("#reply-cancel").addEventListener("click", () => { setReply(null); $("#text").focus(); });
+
+/** 元の発言へ移る。まだ読み込んでいなければ、見つかるまでさかのぼる */
+function jump(id) {
+  const el = $("#list").querySelector(`.msg[data-id="${id}"]`);
+  if (!el && !$("#older").hidden && ws) {
+    if (jumpTo === null) status("元の発言までさかのぼっています…");
+    jumpTo = id;
+    send({ t: "history", before: oldestId });
+    return;
+  }
+  if (jumpTo !== null) { jumpTo = null; status(""); }
+  if (!el) return;
+  el.scrollIntoView({ block: "center" });
+  el.classList.remove("flash");
+  void el.offsetWidth; // 続けて押しても、もう一度光らせる
+  el.classList.add("flash");
 }
 
 // ---- 表示 ----
@@ -230,6 +295,7 @@ function history(list, more) {
   $("#older").disabled = false;
   if (first) toBottom();
   else log.scrollTop = top + log.scrollHeight - height;
+  if (jumpTo !== null) jump(jumpTo);
 }
 $("#older").addEventListener("click", (e) => {
   if (send({ t: "history", before: oldestId }) !== false && ws) e.target.disabled = true;
@@ -239,6 +305,7 @@ $("#older").addEventListener("click", (e) => {
 function place(m) {
   if (seen.has(m.id)) return false;
   seen.add(m.id);
+  if (!m.broken) known.set(m.id, m);
   let next = null;
   for (const el of [...$("#list").querySelectorAll(".msg")].reverse()) {
     if (Number(el.dataset.id) < m.id) break;
@@ -275,8 +342,9 @@ function node(tag, className, text) {
   return el;
 }
 
-function bubble(text) {
+function bubble(text, reply) {
   const b = node("div", "bubble");
+  if (reply) b.append(quoteBox(reply));
   for (const part of linkify(text)) {
     if (!part.href) { b.append(part.text); continue; }
     const a = node("a", "", part.text);
@@ -292,8 +360,20 @@ function render(m) {
   const el = node("div", `msg${m.mine ? " mine" : ""}`);
   el.dataset.id = m.id;
   el.dataset.day = dayText(m.at);
+  const line = node("div", "line");
+  if (m.image && m.reply) {
+    const box = node("div", "bubble photo-reply");
+    box.append(quoteBox(m.reply), photo(m));
+    line.append(box);
+  } else line.append(m.image ? photo(m) : bubble(m.text, m.reply));
+  if (!m.broken) {
+    const reply = node("button", "reply", "返信");
+    reply.type = "button";
+    reply.addEventListener("click", () => { setReply(m); $("#text").focus(); });
+    line.append(reply);
+  }
   const time = new Date(m.at).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" });
-  el.append(node("span", "sub", m.mine ? time : `${m.name}　${time}`), m.image ? photo(m) : bubble(m.text));
+  el.append(node("span", "sub", m.mine ? time : `${m.name}　${time}`), line);
   return el;
 }
 
@@ -372,10 +452,11 @@ $("#compose").addEventListener("submit", (e) => {
   const value = text.value.trim();
   if (!value) return;
   const cid = uuid();
-  waiting(bubble(value), cid);
-  const name = myName;
+  const name = myName, reply = replyTo ?? undefined;
+  waiting(bubble(value, reply), cid);
+  setReply(null);
   outbox = outbox.then(async () => {
-    const body = await (await keyReady).seal({ name, text: value });
+    const body = await (await keyReady).seal({ name, text: value, reply });
     const p = pending.get(cid);
     if (!p) return; // その間に退室した
     p.body = body;
@@ -387,6 +468,7 @@ $("#compose").addEventListener("submit", (e) => {
 // パソコンは Enter で送信、Shift+Enter で改行。スマホは Enter で改行。変換の確定では送らない
 const touch = matchMedia("(pointer: coarse)");
 text.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !e.isComposing) setReply(null);
   if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229 || touch.matches) return;
   e.preventDefault();
   $("#compose").requestSubmit();
@@ -409,6 +491,8 @@ addEventListener("drop", (e) => {
 });
 
 async function sendImages(files) {
+  let reply = replyTo ?? undefined; // 何枚か送る時は、1 枚目にだけ付ける
+  if (files.length) setReply(null);
   for (const file of files) {
     const cid = uuid();
     const label = node("div", "bubble", "画像");
@@ -417,7 +501,8 @@ async function sendImages(files) {
       const { blob, w, h } = await shrink(file);
       const key = await keyReady;
       const { iv, data } = await key.sealBytes(await blob.arrayBuffer());
-      const body = await key.seal({ name: myName, w, h, type: blob.type, iv });
+      const body = await key.seal({ name: myName, w, h, type: blob.type, iv, reply });
+      reply = undefined;
       if (!token) return;
       const res = await fetch(`${base}/image?cid=${cid}`, { method: "POST", headers: { ...auth(), "X-Message": body }, body: data });
       if (res.status === 401) return kick("もう一度 PIN を入力してください。");
