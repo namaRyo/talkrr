@@ -26,6 +26,7 @@ let epoch = 0; // 退室するたびに増やし、復号中だった発言を�
 const pending = new Map(); // cid -> { body, el }。body は暗号文
 const seen = new Set();
 const known = new Map(); // 番号 -> 表示済みの発言。引用の表示に使う
+const gone = new Set(); // 削除された発言の番号
 let replyTo = null;
 let jumpTo = null;
 
@@ -195,7 +196,7 @@ function disconnect() {
 function gate(message = "") {
   token = null; joined = false; epoch++; lastId = 0; oldestId = null; unread = 0; retry = 0;
   if (!$("#chat").hidden) draft = $("#text").value;
-  seen.clear(); known.clear(); setReply(null); jumpTo = null; title();
+  seen.clear(); known.clear(); gone.clear(); setReply(null); jumpTo = null; title();
   for (const url of images.values()) url.then(URL.revokeObjectURL, () => {});
   images.clear();
   $("#list").replaceChildren(); $("#waiting").replaceChildren();
@@ -274,8 +275,10 @@ function connect() {
     // 復号には時間がかかるので、届いた順に 1 つずつ処理する
     const started = epoch;
     inbox = inbox.then(async () => {
+      if (d.t === "del") { if (started === epoch) removeAll([d.id]); return; }
       const list = await Promise.all((d.t === "msg" ? [d.m] : d.list).map(decrypt));
       if (started !== epoch) return;
+      if (d.gone) removeAll(d.gone);
       if (d.t === "history") history(list, d.more); else receive(list);
     }).catch(console.error);
   };
@@ -330,9 +333,15 @@ function quoted(q) {
 
 function quoteBox(reply, tag = "button") {
   // 手元に元の発言があればそちらを出す（引用を書き換えて送られても、だまされない）
+  if (gone.has(reply.id)) {
+    const box = node("div", "quote", "削除された発言");
+    box.dataset.id = reply.id;
+    return box;
+  }
   const orig = known.get(reply.id);
   const q = orig ? quoteOf(orig) : reply;
   const box = node(tag, "quote"), words = node("div");
+  box.dataset.id = reply.id;
   words.append(node("strong", "", q.name), node("span", "", q.image ? "画像" : q.text));
   if (q.image) {
     const img = node("img");
@@ -345,6 +354,29 @@ function quoteBox(reply, tag = "button") {
     box.addEventListener("click", () => jump(reply.id));
   }
   return box;
+}
+
+/** 削除された発言を画面から消し、それを引用した返信の表示も直す */
+function removeAll(ids) {
+  const fresh = ids.filter((id) => !gone.has(id));
+  if (!fresh.length) return;
+  for (const id of fresh) {
+    gone.add(id); seen.add(id);
+    const m = known.get(id);
+    known.delete(id);
+    $("#list").querySelector(`.msg[data-id="${id}"]`)?.remove();
+    if (m?.image && images.has(m.image)) {
+      const image = images.get(m.image);
+      images.delete(m.image);
+      image.then((url) => {
+        if ($("#viewer img").src === url) $("#viewer").close();
+        URL.revokeObjectURL(url);
+      }, () => {});
+    }
+    if (replyTo?.id === id) setReply(null);
+    document.querySelectorAll(`.quote[data-id="${id}"]`).forEach((q) => q.replaceWith(quoteBox({ id })));
+  }
+  days();
 }
 
 function setReply(m) {
@@ -460,12 +492,19 @@ function render(m) {
     box.append(quoteBox(m.reply), photo(m));
     line.append(box);
   } else line.append(m.image ? photo(m) : bubble(m.text, m.reply));
-  if (!m.broken) {
-    const reply = node("button", "reply", "返信");
-    reply.type = "button";
-    reply.addEventListener("click", () => { setReply(m); $("#text").focus(); });
-    line.append(reply);
-  }
+  const acts = node("div", "acts");
+  const act = (label, onClick) => {
+    const b = node("button", "act", label);
+    b.type = "button";
+    b.addEventListener("click", onClick);
+    acts.append(b);
+  };
+  if (m.mine) act("削除", () => {
+    if (!confirm(`この${m.image ? "画像" : "発言"}を削除しますか？\n全員の画面から消え、元に戻せません。`)) return;
+    if (!send({ t: "del", id: m.id })) alert("接続が切れているため、削除できませんでした。つながってから、もう一度試してください。");
+  });
+  if (!m.broken) act("返信", () => { setReply(m); $("#text").focus(); });
+  line.append(acts);
   const time = new Date(m.at).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" });
   el.append(node("span", "sub", m.mine ? time : `${m.name}　${time}`), line);
   return el;

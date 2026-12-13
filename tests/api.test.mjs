@@ -235,6 +235,35 @@ test("通知: 本人以外の登録先にだけ、中身のない署名付きの
   c2.close();
 });
 
+test("発言と画像は、投稿した本人だけが削除できる", async () => {
+  const id = await newRoom(), ta = await tokenOf(id, "1234", "A"), a = open(id, ta), b = open(id, await tokenOf(id, "1234", "B"));
+  await Promise.all([a.opened, b.opened]);
+  const both = async () => [await a.next(), await b.next()];
+  a.send({ t: "send", cid: "cid-00001", body: await K.seal("1") }); await both();
+  const { iv, data } = await K.sealBytes(PNG);
+  await fetch(`${B}/api/r/${id}/image?cid=cid-00002`, { method: "POST", body: data, headers: { Authorization: `Bearer ${ta}`, "X-Message": await K.seal({ iv }) } });
+  const [{ m }] = await both();
+  const image = () => fetch(`${B}/api/r/${id}/image/${m.image}`, { headers: { Authorization: `Bearer ${ta}` } }).then((r) => r.status);
+  assert.equal(await image(), 200);
+  // 他人の発言は消せない
+  b.send({ t: "del", id: 1 }); b.send({ t: "del", id: m.id }); b.send({ t: "del", id: "1" });
+  b.send({ t: "history" });
+  assert.deepEqual([(await b.next()).list.length, await image()], [2, 200]);
+  a.send({ t: "del", id: m.id });
+  assert.deepEqual(await both(), [{ t: "del", id: m.id }, { t: "del", id: m.id }]);
+  assert.equal(await image(), 404);
+  a.send({ t: "del", id: m.id }); // 2 回目は何も起きない
+  a.send({ t: "sync", after: 0 });
+  const s = await a.next();
+  assert.deepEqual([s.t, s.list.map((x) => x.id), s.gone], ["sync", [1], [m.id]]);
+  b.send({ t: "history" });
+  assert.deepEqual((await b.next()).gone, [m.id]);
+  // 消した番号は使い回さない
+  a.send({ t: "send", cid: "cid-00003", body: await K.seal("3") });
+  assert.equal((await both())[0].m.id, m.id + 1);
+  a.close(); b.close();
+});
+
 test("サーバーの保存ファイルに平文が残らない", async () => {
   const id = await newRoom(), a = open(id, await tokenOf(id, "1234"));
   await a.opened;

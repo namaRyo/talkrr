@@ -50,10 +50,11 @@ header h1 { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: now
 .line { display: flex; align-items: flex-end; gap: .35rem; max-width: 100%; }
 .line > :first-child { min-width: 0; }
 .mine .line { flex-direction: row-reverse; }
-.reply { border: 0; background: none; color: var(--sub); font-size: .75rem; padding: .35rem; flex: none; }
+.acts { display: flex; flex-direction: column; flex: none; }
+.act { border: 0; background: none; color: var(--sub); font-size: .75rem; padding: .25rem .35rem; }
 @media (hover: hover) {
-  .reply { opacity: 0; }
-  .msg:hover .reply, .reply:focus-visible { opacity: 1; }
+  .act { opacity: 0; }
+  .msg:hover .act, .act:focus-visible { opacity: 1; }
 }
 .quote { display: flex; gap: .5rem; align-items: center; width: 100%; text-align: left; white-space: normal; font-size: .85rem; line-height: 1.45; color: var(--sub); background: none; border: 0; border-left: 3px solid var(--accent); border-radius: 0; padding: 0 0 0 .5rem; margin: .15rem 0 .4rem; }
 .quote > div { min-width: 0; }

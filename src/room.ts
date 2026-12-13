@@ -38,16 +38,23 @@ export class Room extends DurableObject<Env> {
   /** 前の版で作った部屋を、今の形に直す */
   private migrate() {
     const version = this.ctx.storage.kv.get<number>("schema") ?? 1;
-    if (version >= 2) return;
+    if (version >= 3) return;
     this.ctx.storage.transactionSync(() => {
-      this.sql.exec("DROP TABLE sessions"); // 入室中の人は PIN の入れ直しになる
-      this.createSchema2();
+      if (version < 2) {
+        this.sql.exec("DROP TABLE sessions"); // 入室中の人は PIN の入れ直しになる
+        this.createSchema2();
+      }
+      this.createSchema3();
     });
   }
   private createSchema2() {
     this.sql.exec("CREATE TABLE sessions (hash TEXT PRIMARY KEY, member TEXT NOT NULL, expiresAt INTEGER NOT NULL)");
     this.sql.exec("CREATE TABLE subscriptions (endpoint TEXT PRIMARY KEY, member TEXT NOT NULL)");
-    this.ctx.storage.kv.put("schema", 2);
+  }
+  /** 削除された発言の番号。切断していた人の画面からも消すために残す */
+  private createSchema3() {
+    this.sql.exec("CREATE TABLE deletions (id INTEGER PRIMARY KEY)");
+    this.ctx.storage.kv.put("schema", 3);
   }
 
   private get config(): Config | undefined {
@@ -64,6 +71,7 @@ export class Room extends DurableObject<Env> {
       body TEXT NOT NULL, image TEXT, at INTEGER NOT NULL, UNIQUE (member, cid))`);
     this.sql.exec("CREATE TABLE IF NOT EXISTS images (id TEXT PRIMARY KEY, data BLOB NOT NULL)");
     this.createSchema2();
+    this.createSchema3();
     this.sql.exec(Throttle.SCHEMA);
     this.sql.exec("CREATE TABLE IF NOT EXISTS misses (who TEXT PRIMARY KEY, n INTEGER NOT NULL, lockedUntil INTEGER NOT NULL, at INTEGER NOT NULL)");
     this.ctx.storage.kv.put("config", { name, salt, pinHash, check } satisfies Config);
@@ -247,7 +255,7 @@ export class Room extends DurableObject<Env> {
   webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
     const s = ws.deserializeAttachment() as Session | null;
     if (!s || !this.config || typeof raw !== "string" || raw.length > MAX_BODY + 200) return;
-    let m: { t?: unknown; cid?: unknown; body?: unknown; after?: unknown; before?: unknown };
+    let m: { t?: unknown; cid?: unknown; body?: unknown; after?: unknown; before?: unknown; id?: unknown };
     try { m = JSON.parse(raw); } catch { return; }
     if (!m || typeof m !== "object") return;
 
@@ -256,17 +264,37 @@ export class Room extends DurableObject<Env> {
       const existing = this.find(s.member, m.cid);
       if (existing) ws.send(JSON.stringify({ t: "msg", m: view(existing, s.member) }));
       else this.broadcast(this.insert(s, m.cid, m.body, null));
+    } else if (m.t === "del" && Number.isSafeInteger(m.id)) {
+      this.remove(m.id as number, s.member);
     } else if (m.t === "sync" && Number.isSafeInteger(m.after)) {
       // 切れていた間の分
       const rows = this.sql.exec<Row>("SELECT * FROM messages WHERE id > ? ORDER BY id LIMIT ?", m.after as number, SYNC_MAX).toArray();
-      ws.send(JSON.stringify({ t: "sync", list: rows.map((r) => view(r, s.member)), more: rows.length === SYNC_MAX }));
+      ws.send(JSON.stringify({ t: "sync", list: rows.map((r) => view(r, s.member)), more: rows.length === SYNC_MAX, gone: this.deletedIds() }));
     } else if (m.t === "history") {
       const before = Number.isSafeInteger(m.before) ? (m.before as number) : Number.MAX_SAFE_INTEGER;
       const rows = this.sql.exec<Row>("SELECT * FROM messages WHERE id < ? ORDER BY id DESC LIMIT ?", before, PAGE + 1).toArray();
       const more = rows.length > PAGE;
       const list = rows.slice(0, PAGE).reverse().map((r) => view(r, s.member));
-      ws.send(JSON.stringify({ t: "history", list, more }));
+      // 最初の 1 回だけ、これまでに削除された番号も渡す（引用の表示に使う）
+      const gone = m.before === undefined ? this.deletedIds() : [];
+      ws.send(JSON.stringify({ t: "history", list, more, gone }));
     }
+  }
+
+  private deletedIds(): number[] {
+    return this.sql.exec<{ id: number }>("SELECT id FROM deletions").toArray().map((r) => r.id);
+  }
+
+  /** 投稿した本人の発言だけを消す。画像も一緒に消す */
+  private remove(id: number, member: string) {
+    const row = this.sql.exec<Row>("SELECT * FROM messages WHERE id = ? AND member = ?", id, member).toArray()[0];
+    if (!row) return;
+    this.ctx.storage.transactionSync(() => {
+      if (row.image) this.sql.exec("DELETE FROM images WHERE id = ?", row.image);
+      this.sql.exec("DELETE FROM messages WHERE id = ?", id);
+      this.sql.exec("INSERT INTO deletions VALUES (?)", id);
+    });
+    this.sendAll(() => ({ t: "del", id }));
   }
 
   private find(member: string, cid: string): Row | undefined {
@@ -282,10 +310,14 @@ export class Room extends DurableObject<Env> {
 
   private broadcast(row: Row) {
     this.ctx.waitUntil(this.notify(row.member));
+    this.sendAll((s) => ({ t: "msg", m: view(row, s.member) }));
+  }
+
+  private sendAll(make: (s: Session) => unknown) {
     for (const ws of this.ctx.getWebSockets()) {
       const s = ws.deserializeAttachment() as Session | null;
       if (!s) continue;
-      try { ws.send(JSON.stringify({ t: "msg", m: view(row, s.member) })); } catch { /* 閉じかけの接続 */ }
+      try { ws.send(JSON.stringify(make(s))); } catch { /* 閉じかけの接続 */ }
     }
   }
 }
