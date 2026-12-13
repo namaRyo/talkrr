@@ -1,3 +1,4 @@
+import { keyFromHash, newKey, openKey } from "/crypto.js";
 import { qrcode } from "/qrcode.js";
 
 const $ = (s) => document.querySelector(s);
@@ -6,6 +7,17 @@ const ERRORS = {
   locked: "失敗が続いたため止めています。15 分ほど待ってください。",
   unset: "サーバーに ADMIN_PASSWORD が設定されていません。",
   pin: "PIN は数字 4 桁で入力してください。",
+};
+
+// 暗号の鍵はサーバーに置かず、チャットを作ったこのブラウザだけに保存する
+const memory = new Map(); // 保存できないブラウザでも、閉じるまでは URL を出せるようにする
+const keys = {
+  get(id) { try { return localStorage.getItem(`key:${id}`) ?? memory.get(id); } catch { return memory.get(id); } },
+  set(id, key) {
+    memory.set(id, key);
+    try { localStorage.setItem(`key:${id}`, key); } catch { alert("このブラウザには鍵を保存できません。ページを閉じる前に、必ず URL を控えてください。"); }
+  },
+  remove(id) { memory.delete(id); try { localStorage.removeItem(`key:${id}`); } catch { /* 保存していない */ } },
 };
 
 async function api(path, method = "GET", body) {
@@ -42,24 +54,39 @@ async function load() {
   $("#empty").hidden = rooms.length > 0;
   $("#rooms").replaceChildren(...rooms.map((r) => {
     const li = document.createElement("li");
-    const url = `${location.origin}/r/${r.id}`;
+    const key = keys.get(r.id);
+    const url = `${location.origin}/r/${r.id}#${key}`;
     const head = document.createElement("div");
     const name = document.createElement("strong");
     name.textContent = r.name;
     const date = document.createElement("span");
     date.className = "sub"; date.textContent = `　${new Date(r.createdAt).toLocaleString("ja-JP", { dateStyle: "medium", timeStyle: "short" })}`;
     head.append(name, date);
-    const link = document.createElement("a");
-    link.href = url; link.textContent = url; link.target = "_blank"; link.rel = "noopener noreferrer";
+    const link = document.createElement(key ? "a" : "p");
+    if (key) { link.href = url; link.textContent = url; link.target = "_blank"; link.rel = "noopener noreferrer"; }
+    else { link.className = "sub"; link.textContent = "鍵がこのブラウザにないため、URL を表示できません。控えてある URL を登録すると表示できます。"; }
     const row = document.createElement("div");
     row.className = "row";
-    row.append(
+    if (key) row.append(
       button("URL をコピー", async (b) => {
         await navigator.clipboard.writeText(url);
         b.textContent = "コピーしました";
         setTimeout(() => (b.textContent = "URL をコピー"), 1500);
       }),
       button("QR コード", () => showQr(r.name, url)),
+    );
+    else row.append(button("URL を登録", async () => {
+      const text = prompt(`「${r.name}」の URL を、# より後ろも含めて貼り付けてください。`)?.trim();
+      if (!text) return;
+      const [path, hash = ""] = text.split("#");
+      const found = keyFromHash(hash);
+      if (!path.endsWith(`/r/${r.id}`) || !found) throw new Error("このチャットの URL ではないか、途中で切れています。");
+      const { ok } = await api(`rooms/${r.id}/check`, "POST", { check: (await openKey(found)).check });
+      if (!ok) throw new Error("鍵が違います。URL が途中で変わっていないか確かめてください。");
+      keys.set(r.id, found);
+      await load();
+    }));
+    row.append(
       button("PIN を変更", async () => {
         const pin = prompt(`「${r.name}」の新しい PIN（数字 4 桁）\n入室中の人も、新しい PIN の入力が必要になります。`);
         if (pin === null) return;
@@ -69,6 +96,7 @@ async function load() {
       button("削除", async () => {
         if (!confirm(`「${r.name}」を削除しますか？\n発言と画像はすべて消え、元に戻せません。`)) return;
         await api(`rooms/${r.id}`, "DELETE");
+        keys.remove(r.id);
         await load();
       }, "danger"),
     );
@@ -127,6 +155,11 @@ function onSubmit(form, errorEl, fn) {
 }
 
 onSubmit($("#login"), $("#login .error"), async (v) => { await api("login", "POST", v); await load(); });
-onSubmit($("#create"), $("#admin .error"), async (v) => { await api("rooms", "POST", v); await load(); });
+onSubmit($("#create"), $("#admin .error"), async (v) => {
+  const key = newKey();
+  const { id } = await api("rooms", "POST", { ...v, check: (await openKey(key)).check });
+  keys.set(id, key);
+  await load();
+});
 $("#logout").addEventListener("click", async () => { await api("logout", "POST").catch(() => {}); show(false); });
 load().catch(() => show(false));

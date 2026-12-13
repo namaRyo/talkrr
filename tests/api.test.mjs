@@ -1,9 +1,10 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
+import { fromBase64, keyFromHash, newKey, openKey } from "../public/crypto.js";
 import { linkify } from "../public/linkify.js";
 
 const PORT = 8799, B = `http://127.0.0.1:${PORT}`, PASSWORD = "test-password";
@@ -33,8 +34,9 @@ after(async () => {
 const post = (path, body, headers = {}, method = "POST") =>
   fetch(B + path, { method, body: JSON.stringify(body), headers: { "Content-Type": "application/json", ...headers } });
 const admin = (path, body, method) => post(`/api/admin/${path}`, body, { Cookie: cookie }, method);
-const newRoom = async (pin = "1234") => (await (await admin("rooms", { name: "部屋", pin })).json()).id;
-const enter = (id, pin, name = "A", device = `device-${name}-00`) => post(`/api/r/${id}/join`, { pin, name, device });
+const K = await openKey(newKey());
+const newRoom = async (pin = "1234") => (await (await admin("rooms", { name: "部屋", pin, check: K.check })).json()).id;
+const enter = (id, pin, name = "A", device = `device-${name}-00`) => post(`/api/r/${id}/join`, { pin, check: K.check, device });
 const tokenOf = async (...a) => (await (await enter(...a)).json()).token;
 
 function open(id, token) {
@@ -107,11 +109,13 @@ test("発言が全員に届き、送り直しても 1 件のまま", async () =>
   const id = await newRoom();
   const a = open(id, await tokenOf(id, "1234", "A")), b = open(id, await tokenOf(id, "1234", "B"));
   await Promise.all([a.opened, b.opened]);
-  a.send({ t: "send", cid: "cid-00001", text: " こんにちは " });
+  const body = await K.seal({ name: "A", text: "こんにちは" });
+  a.send({ t: "send", cid: "cid-00001", body: "平文は受け付けない" });
+  a.send({ t: "send", cid: "cid-00001", body });
   const [ma, mb] = [await a.next(), await b.next()];
-  assert.deepEqual([ma.m.text, ma.m.mine, ma.m.cid], ["こんにちは", true, "cid-00001"]);
-  assert.deepEqual([mb.m.name, mb.m.mine, mb.m.cid], ["A", false, undefined]);
-  a.send({ t: "send", cid: "cid-00001", text: "こんにちは" });
+  assert.deepEqual([ma.m.body, ma.m.mine, ma.m.cid], [body, true, "cid-00001"]);
+  assert.deepEqual([await K.open(mb.m.body), mb.m.mine, mb.m.cid], [{ name: "A", text: "こんにちは" }, false, undefined]);
+  a.send({ t: "send", cid: "cid-00001", body });
   assert.equal((await a.next()).m.id, ma.m.id);
   b.send({ t: "history" });
   const h = await b.next();
@@ -121,55 +125,80 @@ test("発言が全員に届き、送り直しても 1 件のまま", async () =>
   a.close(); b.close();
 });
 
-test("入室中に名前を変えると、これからの発言と画像だけに付く", async () => {
-  const id = await newRoom(), token = await tokenOf(id, "1234", "A");
-  const a = open(id, token);
-  await a.opened;
-  const say = async (cid) => { a.send({ t: "send", cid, text: "x" }); return (await a.next()).m; };
-  assert.equal((await say("cid-00001")).name, "A");
-  a.send({ t: "name", name: "   " });
-  assert.equal((await say("cid-00002")).name, "A");
-  a.send({ t: "name", name: ` ${"新".repeat(30)} ` });
-  const m = await say("cid-00003");
-  assert.deepEqual([m.name, m.mine], ["新".repeat(20), true]);
-  await fetch(`${B}/api/r/${id}/image?cid=cid-00004&w=1&h=1`, { method: "POST", body: PNG, headers: { Authorization: `Bearer ${token}` } });
-  assert.equal((await a.next()).m.name, "新".repeat(20));
-  a.send({ t: "history" });
-  assert.equal((await a.next()).list[0].name, "A");
-  a.close();
-});
-
 test("履歴は 50 件ずつ", async () => {
   const id = await newRoom();
   const a = open(id, await tokenOf(id, "1234"));
   await a.opened;
-  for (let i = 0; i < 60; i++) { a.send({ t: "send", cid: `cid-${1000 + i}`, text: `${i}` }); await a.next(); }
+  for (let i = 0; i < 60; i++) { a.send({ t: "send", cid: `cid-${1000 + i}`, body: await K.seal(i) }); await a.next(); }
   a.send({ t: "history" });
   const h = await a.next();
-  assert.deepEqual([h.list.length, h.list[0].text, h.list[49].text, h.more], [50, "10", "59", true]);
+  assert.deepEqual([h.list.length, await K.open(h.list[0].body), await K.open(h.list[49].body), h.more], [50, 10, 59, true]);
   a.send({ t: "history", before: h.list[0].id });
   const h2 = await a.next();
   assert.deepEqual([h2.list.length, h2.more], [10, false]);
   a.close();
 });
 
-test("画像は入室した人だけが送れて見られる", async () => {
+test("画像は入室した人だけが送れて見られ、暗号文のまま保存される", async () => {
   const id = await newRoom(), token = await tokenOf(id, "1234");
   const a = open(id, token);
   await a.opened;
-  const up = (body, t = token, cid = "cid-img-1") => fetch(`${B}/api/r/${id}/image?cid=${cid}&w=1&h=1`, { method: "POST", body, headers: { Authorization: `Bearer ${t}` } });
-  assert.equal((await up(PNG, "bad")).status, 401);
-  assert.equal((await up("<svg onload=alert(1)>")).status, 415);
-  assert.equal((await up(Buffer.alloc(1_900_001))).status, 413);
-  assert.equal((await up(PNG)).status, 200);
-  const image = (await a.next()).m.image;
-  assert.equal((await fetch(`${B}/api/r/${id}/image/${image}`)).status, 401);
-  const r = await fetch(`${B}/api/r/${id}/image/${image}`, { headers: { Authorization: `Bearer ${token}` } });
-  assert.equal(r.headers.get("content-type"), "image/png");
-  assert.deepEqual(Buffer.from(await r.arrayBuffer()), PNG);
-  const big = Buffer.concat([PNG, Buffer.alloc(1_900_000 - PNG.length)]);
-  assert.equal((await up(big, token, "cid-img-2")).status, 200);
+  const { iv, data } = await K.sealBytes(PNG);
+  const message = await K.seal({ name: "A", w: 1, h: 1, type: "image/png", iv });
+  const up = (body, t = token, cid = "cid-img-1", m = message) => fetch(`${B}/api/r/${id}/image?cid=${cid}`, { method: "POST", body, headers: { Authorization: `Bearer ${t}`, "X-Message": m } });
+  assert.equal((await up(data, "bad")).status, 401);
+  assert.equal((await up(data, token, "cid-img-1", "x")).status, 400);
+  assert.equal((await up(Buffer.alloc(1_900_017))).status, 413);
+  assert.equal((await up(data)).status, 200);
+  const m = (await a.next()).m;
+  assert.equal((await fetch(`${B}/api/r/${id}/image/${m.image}`)).status, 401);
+  const r = await fetch(`${B}/api/r/${id}/image/${m.image}`, { headers: { Authorization: `Bearer ${token}` } });
+  const got = await r.arrayBuffer();
+  assert.ok(!Buffer.from(got).includes("PNG"));
+  assert.deepEqual(Buffer.from(await K.openBytes((await K.open(m.body)).iv, got)), PNG);
+  assert.equal((await up(Buffer.alloc(1_900_016), token, "cid-img-2")).status, 200);
   a.close();
+});
+
+test("URL の鍵がないと、PIN が正しくても入れず、PIN の当たり外れも分からない", async () => {
+  const id = await newRoom("1234");
+  const other = (await openKey(newKey())).check;
+  for (const check of [other, "", undefined]) for (const pin of ["1234", "0000", "0000", "0000"]) {
+    const r = await post(`/api/r/${id}/join`, { pin, check, device: "device-A-00" });
+    assert.deepEqual([r.status, await r.json()], [403, { error: "key" }]);
+  }
+  assert.equal((await enter(id, "1234")).status, 200);
+  assert.deepEqual(await (await admin(`rooms/${id}/check`, { check: K.check })).json(), { ok: true });
+  assert.deepEqual(await (await admin(`rooms/${id}/check`, { check: other })).json(), { ok: false });
+  assert.equal((await admin("rooms", { name: "x", pin: "1234" })).status, 400);
+});
+
+test("サーバーの保存ファイルに平文が残らない", async () => {
+  const id = await newRoom(), a = open(id, await tokenOf(id, "1234"));
+  await a.opened;
+  const body = await K.seal({ name: "HIMITSU-NAME", text: "HIMITSU-TEXT" });
+  a.send({ t: "send", cid: "cid-00001", body });
+  await a.next();
+  a.close();
+  const all = Buffer.concat(readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile())
+    .map((f) => readFileSync(joinPath(f.parentPath, f.name))));
+  assert.ok(all.includes(body), "暗号文は保存されている");
+  assert.ok(!all.includes("HIMITSU"));
+});
+
+test("暗号化: 鍵違いと改ざんは開けず、同じ発言でも毎回違う暗号文になる", async () => {
+  const text = await K.seal({ text: "あ" });
+  assert.notEqual(text, await K.seal({ text: "あ" }));
+  await assert.rejects(async () => (await openKey(newKey())).open(text));
+  const broken = text.slice(0, 20) + (text[20] === "A" ? "B" : "A") + text.slice(21);
+  await assert.rejects(K.open(broken));
+  const x = await K.sealBytes(PNG), y = await K.sealBytes(PNG);
+  await assert.rejects(K.openBytes(x.iv, y.data));
+  const key = newKey();
+  assert.equal(fromBase64(key).length, 32);
+  assert.deepEqual([keyFromHash(`#${key}`), keyFromHash(""), keyFromHash(`#${key.slice(0, 42)}`)], [key, null, null]);
+  // どんな文字で 4000 字書いても、サーバーの上限に収まる
+  for (const c of ["あ", "\n", "\u0001", "😀"]) assert.ok((await K.seal({ name: "😀".repeat(10), text: c.repeat(4000 / c.length) })).length <= 40_000);
 });
 
 test("鍵がないと接続できず、PIN の変更・削除・退室で無効になる", async () => {

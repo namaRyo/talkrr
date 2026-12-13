@@ -1,3 +1,4 @@
+import { keyFromHash, openKey } from "/crypto.js";
 import { linkify } from "/linkify.js";
 
 const $ = (s) => document.querySelector(s);
@@ -17,8 +18,21 @@ let oldestId = null;
 let retry = 0;
 let retryTimer = 0;
 let unread = 0;
-const pending = new Map(); // cid -> { text, el }
+let epoch = 0; // 退室するたびに増やし、復号中だった発言を捨てる
+const pending = new Map(); // cid -> { body, el }。body は暗号文
 const seen = new Set();
+
+// ---- 鍵 ----
+
+// 鍵は URL の # の後ろにある。ブラウザはこの部分をサーバーに送らない
+const keyText = keyFromHash(location.hash);
+const keyReady = keyText ? openKey(keyText) : null;
+addEventListener("hashchange", () => location.reload());
+const NO_KEY = "URL が途中で切れているようです。# より後ろも含めた、元の URL を開いてください。";
+if (!keyText) {
+  $("#join .error").textContent = NO_KEY;
+  for (const el of $("#join").elements) el.disabled = true;
+}
 
 // ---- 入室 ----
 
@@ -44,7 +58,6 @@ $("#rename").addEventListener("click", () => {
   const name = prompt("このチャットでの名前（20 文字まで）\nこれからの発言に付きます。", myName)?.trim().slice(0, 20);
   if (!name || name === myName) return;
   setName(name);
-  send({ t: "name", name }); // 切れている時は、つながった時に送る
 });
 
 $("#join").addEventListener("submit", async (e) => {
@@ -57,9 +70,10 @@ $("#join").addEventListener("submit", async (e) => {
   if (!name) { error.textContent = "名前を入力してください。"; return form.elements.name.focus(); }
   submit.disabled = true;
   try {
+    const { check } = await keyReady;
     const res = await fetch(`${base}/join`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pin: form.elements.pin.value, name, device }),
+      body: JSON.stringify({ pin: form.elements.pin.value, check, device }),
     });
     const data = await res.json();
     if (res.ok) {
@@ -75,6 +89,7 @@ $("#join").addEventListener("submit", async (e) => {
       error.textContent = {
         locked: "PIN の間違いが続いたため、入室を止めています。1 時間ほど待ってください。",
         gone: "このチャットはありません。",
+        key: NO_KEY,
       }[data.error] ?? "PIN が違います。";
     }
   } catch { error.textContent = "通信できませんでした。もう一度試してください。"; }
@@ -108,7 +123,7 @@ function hold(seconds) {
 
 /** 入室の画面に戻す。表示中の発言も消す */
 function kick(message) {
-  token = null; lastId = 0; oldestId = null; unread = 0;
+  token = null; epoch++; lastId = 0; oldestId = null; unread = 0;
   clearTimeout(retryTimer);
   seen.clear(); pending.clear(); closeNotices(); title();
   for (const url of images.values()) url.then(URL.revokeObjectURL, () => {});
@@ -157,23 +172,36 @@ function connect() {
   socket.onclose = (e) => drop(e.code);
   socket.onopen = () => {
     retry = 0; status("");
-    send({ t: "name", name: myName });
     if (oldestId === null) send({ t: "history" });
     else send({ t: "sync", after: lastId });
-    for (const [cid, p] of pending) if (p.text !== undefined) send({ t: "send", cid, text: p.text });
+    for (const [cid, p] of pending) if (p.body) send({ t: "send", cid, body: p.body });
   };
   socket.onmessage = (e) => {
     alive = true;
     if (e.data === "pong" || ws !== socket) return;
     const d = JSON.parse(e.data);
     if (d.t === "bye") return drop(d.code);
-    if (d.t === "msg") receive([d.m]);
-    if (d.t === "sync") {
-      receive(d.list);
-      if (d.more) send({ t: "sync", after: d.list.at(-1).id });
-    }
-    if (d.t === "history") history(d);
+    if (d.t === "sync" && d.more) send({ t: "sync", after: d.list.at(-1).id });
+    // 復号には時間がかかるので、届いた順に 1 つずつ処理する
+    const started = epoch;
+    inbox = inbox.then(async () => {
+      const list = await Promise.all((d.t === "msg" ? [d.m] : d.list).map(decrypt));
+      if (started !== epoch) return;
+      if (d.t === "history") history(list, d.more); else receive(list);
+    }).catch(console.error);
   };
+}
+let inbox = Promise.resolve();
+
+/** 暗号文を開いて、表示に要るものを足す。開けないものは、その旨を表示する */
+async function decrypt(m) {
+  try {
+    const v = await (await keyReady).open(m.body);
+    const name = String(v.name ?? "").slice(0, 20);
+    if (!m.image) return { ...m, name, text: String(v.text ?? "") };
+    const size = (n) => Math.min(20000, Math.max(1, Number(n) || 1));
+    return { ...m, name, w: size(v.w), h: size(v.h), type: IMAGE_TYPES.includes(v.type) ? v.type : "image/jpeg", iv: String(v.iv) };
+  } catch { return { ...m, image: null, name: "", text: "（この発言は復号できません）" }; }
 }
 const send = (o) => ws?.readyState === 1 && ws.send(JSON.stringify(o));
 function reconnectNow() { if (token && !ws) { retry = 0; connect(); } }
@@ -190,14 +218,13 @@ const log = $("#log");
 const atBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 80;
 const toBottom = () => { log.scrollTop = log.scrollHeight; };
 
-function history({ list, more }) {
+function history(list, more) {
   const first = oldestId === null;
-  const fresh = list.filter((m) => !seen.has(m.id));
   const height = log.scrollHeight, top = log.scrollTop;
-  for (const m of fresh) { seen.add(m.id); settle(m); }
-  $("#list").prepend(...fresh.map(render));
+  for (const m of list) { settle(m); place(m); }
   days();
-  oldestId = list[0]?.id ?? oldestId ?? 0;
+  oldestId = Math.min(oldestId ?? Infinity, list[0]?.id ?? Infinity);
+  if (oldestId === Infinity) oldestId = 0;
   lastId = Math.max(lastId, list.at(-1)?.id ?? 0);
   $("#older").hidden = !more;
   $("#older").disabled = false;
@@ -208,17 +235,26 @@ $("#older").addEventListener("click", (e) => {
   if (send({ t: "history", before: oldestId }) !== false && ws) e.target.disabled = true;
 });
 
+/** 番号の順になる場所に入れる。表示済みなら何もしない */
+function place(m) {
+  if (seen.has(m.id)) return false;
+  seen.add(m.id);
+  let next = null;
+  for (const el of [...$("#list").querySelectorAll(".msg")].reverse()) {
+    if (Number(el.dataset.id) < m.id) break;
+    next = el;
+  }
+  if (next) next.before(render(m)); else $("#list").append(render(m));
+  return true;
+}
+
 function receive(list) {
   const stick = atBottom();
   let others = 0, mine = false;
   for (const m of list) {
     lastId = Math.max(lastId, m.id);
     settle(m);
-    if (seen.has(m.id)) continue;
-    seen.add(m.id);
-    // 送り直しの返事などで順番が前後しても、番号の順に並べる
-    const next = [...$("#list").querySelectorAll(".msg")].reverse().findLast((el) => Number(el.dataset.id) > m.id);
-    if (next) next.before(render(m)); else $("#list").append(render(m));
+    if (!place(m)) continue;
     if (m.mine) mine = true; else others++;
   }
   days();
@@ -272,13 +308,15 @@ function days() {
 
 // ---- 画像の表示 ----
 
+const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const images = new Map(); // id -> Promise<blob URL>
 
-function loadImage(id) {
+function loadImage({ image: id, iv, type }) {
   if (!images.has(id)) {
     const p = fetch(`${base}/image/${id}`, { headers: auth() })
-      .then((r) => { if (!r.ok) throw new Error(); return r.blob(); })
-      .then(URL.createObjectURL);
+      .then((r) => { if (!r.ok) throw new Error(); return r.arrayBuffer(); })
+      .then(async (data) => (await keyReady).openBytes(iv, data))
+      .then((data) => URL.createObjectURL(new Blob([data], { type })));
     p.catch(() => images.delete(id));
     images.set(id, p);
   }
@@ -299,7 +337,7 @@ function photo(m) {
   b.style.aspectRatio = `${m.w} / ${m.h}`;
   const img = node("img");
   img.alt = "画像";
-  b.load = () => loadImage(m.image).then(
+  b.load = () => loadImage(m).then(
     (url) => { img.src = url; if (!img.isConnected) b.replaceChildren(img); },
     () => { b.textContent = "読み込めません（押すと再試行）"; },
   );
@@ -320,21 +358,29 @@ const text = $("#text");
 function grow() { text.style.height = "auto"; text.style.height = `${text.scrollHeight + 2}px`; }
 text.addEventListener("input", grow);
 
-function waiting(el, cid, value) {
+function waiting(el, cid) {
   const wrap = node("div", "msg mine pending");
   wrap.append(node("span", "sub", "送信中…"), el);
-  pending.set(cid, { text: value, el: wrap });
+  pending.set(cid, { body: null, el: wrap });
   $("#waiting").append(wrap);
   toBottom();
 }
 
+let outbox = Promise.resolve(); // 書いた順に送る
 $("#compose").addEventListener("submit", (e) => {
   e.preventDefault();
   const value = text.value.trim();
   if (!value) return;
   const cid = uuid();
-  waiting(bubble(value), cid, value);
-  send({ t: "send", cid, text: value }); // 切れている時は、つながってから送る
+  waiting(bubble(value), cid);
+  const name = myName;
+  outbox = outbox.then(async () => {
+    const body = await (await keyReady).seal({ name, text: value });
+    const p = pending.get(cid);
+    if (!p) return; // その間に退室した
+    p.body = body;
+    send({ t: "send", cid, body }); // 切れている時は、つながってから送る
+  }).catch(console.error);
   text.value = ""; grow(); text.focus();
 });
 
@@ -369,7 +415,11 @@ async function sendImages(files) {
     waiting(label, cid);
     try {
       const { blob, w, h } = await shrink(file);
-      const res = await fetch(`${base}/image?cid=${cid}&w=${w}&h=${h}`, { method: "POST", headers: auth(), body: blob });
+      const key = await keyReady;
+      const { iv, data } = await key.sealBytes(await blob.arrayBuffer());
+      const body = await key.seal({ name: myName, w, h, type: blob.type, iv });
+      if (!token) return;
+      const res = await fetch(`${base}/image?cid=${cid}`, { method: "POST", headers: { ...auth(), "X-Message": body }, body: data });
       if (res.status === 401) return kick("もう一度 PIN を入力してください。");
       if (!res.ok) throw new Error("画像を送れませんでした。");
     } catch (e) {

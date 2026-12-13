@@ -1,5 +1,5 @@
 import { type Env, clientKey, randomId } from "./util";
-import { MAX_IMAGE, MAX_NAME, isCid } from "./room";
+import { MAX_IMAGE, isBody, isCid } from "./room";
 export { Room } from "./room";
 export { Registry } from "./registry";
 
@@ -60,6 +60,7 @@ async function body(request: Request): Promise<Record<string, unknown>> {
   } catch { return {}; }
 }
 const isPin = (v: unknown): v is string => typeof v === "string" && /^\d{4}$/.test(v);
+const isCheck = (v: unknown): v is string => typeof v === "string" && /^[\w-]{43}$/.test(v);
 const str = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
 
 async function admin(request: Request, env: Env, url: URL, who: string): Promise<Response> {
@@ -88,10 +89,15 @@ async function admin(request: Request, env: Env, url: URL, who: string): Promise
     const b = await body(request);
     const name = str(b.name, 50) || "チャット";
     if (!isPin(b.pin)) return json({ error: "pin" }, 400);
+    if (!isCheck(b.check)) return json({ error: "key" }, 400);
     const id = randomId();
-    await env.ROOM.get(env.ROOM.idFromName(id)).create(name, b.pin);
+    await env.ROOM.get(env.ROOM.idFromName(id)).create(name, b.pin, b.check);
     await registry.add(id, name);
     return json({ id, name }, 201);
+  }
+  const c = action.match(/^rooms\/([\w-]{22})\/check$/);
+  if (c && method === "POST" && (await registry.has(c[1]))) {
+    return json({ ok: await env.ROOM.get(env.ROOM.idFromName(c[1])).hasCheck(str((await body(request)).check, 43)) });
   }
   const m = action.match(/^rooms\/([\w-]{22})$/);
   if (m && (await registry.has(m[1]))) {
@@ -122,8 +128,8 @@ async function room(request: Request, env: Env, url: URL, who: string, id: strin
   if (action === "join" && method === "POST" && !imageId) {
     const b = await body(request);
     if (!isPin(b.pin) || !isCid(b.device)) return json({ error: "bad" }, 400);
-    const r = await stub.join(b.pin, str(b.name, MAX_NAME) || "名無し", b.device, who);
-    return "token" in r ? json(r) : json(r, { bad: 401, wait: 429, locked: 429, gone: 404 }[r.error]);
+    const r = await stub.join(b.pin, str(b.check, 43), b.device, who);
+    return "token" in r ? json(r) : json(r, { bad: 401, wait: 429, locked: 429, gone: 404, key: 403 }[r.error]);
   }
   if (action === "leave" && method === "POST" && !imageId) {
     await stub.leave(token);
@@ -131,17 +137,17 @@ async function room(request: Request, env: Env, url: URL, who: string, id: strin
   }
   if (action === "image" && method === "POST" && !imageId) {
     const cid = url.searchParams.get("cid");
-    const size = (k: string) => Math.min(20000, Math.max(1, Math.round(Number(url.searchParams.get(k)) || 1)));
-    if (!isCid(cid)) return json({ error: "bad" }, 400);
+    const message = request.headers.get("X-Message");
+    if (!isCid(cid) || !isBody(message)) return json({ error: "bad" }, 400);
     if (Number(request.headers.get("Content-Length") ?? Infinity) > MAX_IMAGE) return json({ error: "size" }, 413);
-    const r = await stub.addImage(token, cid, await request.arrayBuffer(), size("w"), size("h"));
-    return r === "ok" ? json({ ok: true }) : json({ error: r }, { auth: 401, type: 415, size: 413 }[r]);
+    const r = await stub.addImage(token, cid, message, await request.arrayBuffer());
+    return r === "ok" ? json({ ok: true }) : json({ error: r }, { auth: 401, size: 413 }[r]);
   }
   if (action === "image" && method === "GET" && imageId) {
     const r = await stub.getImage(token, imageId);
     if (r === "auth") return json({ error: r }, 401);
     if (r === "none") return json({ error: r }, 404);
-    return new Response(r.data, { headers: { "Content-Type": r.type, "Cache-Control": "no-store" } });
+    return new Response(r, { headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" } });
   }
   return json({ error: "not_found" }, 404);
 }

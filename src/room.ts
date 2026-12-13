@@ -8,19 +8,20 @@ const MAX_MISSES = 3;
 const LOCK_MS = 30 * 1000;
 const PAGE = 50;
 const SYNC_MAX = 200;
-export const MAX_TEXT = 4000;
-export const MAX_NAME = 20;
-/** SQLite の Durable Object は 1 行 2MB まで */
-export const MAX_IMAGE = 1_900_000;
+/** 暗号文の長さ。4000 文字の発言がどんな文字でも収まる大きさ */
+export const MAX_BODY = 40_000;
+/** SQLite の Durable Object は 1 行 2MB まで。16 は暗号化で増える分 */
+export const MAX_IMAGE = 1_900_000 + 16;
 
-type Config = { name: string; salt: string; pinHash: string };
-type Session = { hash: string; member: string; name: string };
+/** check は、URL の鍵を持っていることの証明。鍵そのものはサーバーには来ない */
+type Config = { name: string; salt: string; pinHash: string; check: string };
+type Session = { hash: string; member: string };
 type Row = {
-  id: number; cid: string; member: string; name: string; text: string | null;
-  image: string | null; w: number | null; h: number | null; at: number;
+  id: number; cid: string; member: string; body: string; image: string | null; at: number;
 };
 
-/** チャット 1 つにつき 1 個。発言・画像・PIN・入室中の接続をすべてここで持つ */
+/** チャット 1 つにつき 1 個。発言（body）と画像は暗号文で、ここでは中身を読めない。
+ * 発言・画像・PIN・入室中の接続をすべてここで持つ */
 export class Room extends DurableObject<Env> {
   private sql = this.ctx.storage.sql;
   private throttle = new Throttle(this.sql, 60 * 60 * 1000);
@@ -36,17 +37,21 @@ export class Room extends DurableObject<Env> {
 
   // ---- 管理画面から ----
 
-  async create(name: string, pin: string) {
+  async create(name: string, pin: string, check: string) {
     const salt = randomId();
     const pinHash = await sha256(`${salt}:${pin}`);
     this.sql.exec(`CREATE TABLE IF NOT EXISTS messages (
-      id INTEGER PRIMARY KEY AUTOINCREMENT, cid TEXT NOT NULL, member TEXT NOT NULL, name TEXT NOT NULL,
-      text TEXT, image TEXT, w INTEGER, h INTEGER, at INTEGER NOT NULL, UNIQUE (member, cid))`);
-    this.sql.exec("CREATE TABLE IF NOT EXISTS images (id TEXT PRIMARY KEY, type TEXT NOT NULL, data BLOB NOT NULL)");
-    this.sql.exec("CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, member TEXT NOT NULL, name TEXT NOT NULL, expiresAt INTEGER NOT NULL)");
+      id INTEGER PRIMARY KEY AUTOINCREMENT, cid TEXT NOT NULL, member TEXT NOT NULL,
+      body TEXT NOT NULL, image TEXT, at INTEGER NOT NULL, UNIQUE (member, cid))`);
+    this.sql.exec("CREATE TABLE IF NOT EXISTS images (id TEXT PRIMARY KEY, data BLOB NOT NULL)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, member TEXT NOT NULL, expiresAt INTEGER NOT NULL)");
     this.sql.exec(Throttle.SCHEMA);
     this.sql.exec("CREATE TABLE IF NOT EXISTS misses (who TEXT PRIMARY KEY, n INTEGER NOT NULL, lockedUntil INTEGER NOT NULL, at INTEGER NOT NULL)");
-    this.ctx.storage.kv.put("config", { name, salt, pinHash } satisfies Config);
+    this.ctx.storage.kv.put("config", { name, salt, pinHash, check } satisfies Config);
+  }
+
+  hasCheck(check: string): boolean {
+    return this.config?.check === check;
   }
 
   /** PIN を変えると、入室中の人も全員いったん外に出す */
@@ -80,10 +85,12 @@ export class Room extends DurableObject<Env> {
 
   // ---- 参加者から ----
 
-  async join(pin: string, name: string, device: string, who: string):
-    Promise<{ token: string; room: string } | { error: "bad" | "locked" | "gone" } | { error: "wait"; seconds: number }> {
+  async join(pin: string, check: string, device: string, who: string):
+    Promise<{ token: string; room: string } | { error: "bad" | "locked" | "gone" | "key" } | { error: "wait"; seconds: number }> {
     const config = this.config;
     if (!config) return { error: "gone" };
+    // URL の鍵がない人には、PIN を試させない
+    if (check !== config.check) return { error: "key" };
     const wait = this.lockedFor(who);
     if (wait) return { error: "wait", seconds: wait };
     // 回線を変えながらの総当たりに備えて、チャット全体でも 1 時間に 30 回の失敗で止める
@@ -105,7 +112,7 @@ export class Room extends DurableObject<Env> {
     this.throttle.release(attempt);
     this.sql.exec("DELETE FROM misses WHERE who = ?", who);
     this.sql.exec("DELETE FROM sessions WHERE expiresAt < ?", Date.now());
-    this.sql.exec("INSERT INTO sessions VALUES (?, ?, ?, ?)", hash, member, name, Date.now() + SESSION_MS);
+    this.sql.exec("INSERT INTO sessions VALUES (?, ?, ?)", hash, member, Date.now() + SESSION_MS);
     return { token, room: config.name };
   }
 
@@ -128,7 +135,7 @@ export class Room extends DurableObject<Env> {
     if (!this.config) return null;
     const now = Date.now();
     return this.sql.exec<Session>(
-      "UPDATE sessions SET expiresAt = ? WHERE hash = ? AND expiresAt > ? RETURNING hash, member, name",
+      "UPDATE sessions SET expiresAt = ? WHERE hash = ? AND expiresAt > ? RETURNING hash, member",
       now + SESSION_MS, hash, now,
     ).toArray()[0] ?? null;
   }
@@ -138,26 +145,23 @@ export class Room extends DurableObject<Env> {
     if (s) this.sql.exec("DELETE FROM sessions WHERE hash = ?", s.hash);
   }
 
-  async addImage(token: string, cid: string, data: ArrayBuffer, w: number, h: number): Promise<"ok" | "auth" | "type" | "size"> {
+  async addImage(token: string, cid: string, body: string, data: ArrayBuffer): Promise<"ok" | "auth" | "size"> {
     const s = await this.session(token);
     if (!s) return "auth";
     if (data.byteLength > MAX_IMAGE) return "size";
-    const type = sniff(new Uint8Array(data, 0, Math.min(16, data.byteLength)));
-    if (!type) return "type";
-    const existing = this.find(s.member, cid);
-    if (existing) return "ok";
+    if (this.find(s.member, cid)) return "ok";
     const id = randomId();
     const row = this.ctx.storage.transactionSync(() => {
-      this.sql.exec("INSERT INTO images VALUES (?, ?, ?)", id, type, data);
-      return this.insert(s, cid, null, id, w, h);
+      this.sql.exec("INSERT INTO images VALUES (?, ?)", id, data);
+      return this.insert(s, cid, body, id);
     });
     this.broadcast(row);
     return "ok";
   }
 
-  async getImage(token: string, id: string): Promise<{ type: string; data: ArrayBuffer } | "auth" | "none"> {
+  async getImage(token: string, id: string): Promise<ArrayBuffer | "auth" | "none"> {
     if (!(await this.session(token))) return "auth";
-    return this.sql.exec<{ type: string; data: ArrayBuffer }>("SELECT type, data FROM images WHERE id = ?", id).toArray()[0] ?? "none";
+    return this.sql.exec<{ data: ArrayBuffer }>("SELECT data FROM images WHERE id = ?", id).toArray()[0]?.data ?? "none";
   }
 
   /** WebSocket の接続。token は Sec-WebSocket-Protocol の 2 つ目で受け取る（URL に残さないため） */
@@ -178,24 +182,16 @@ export class Room extends DurableObject<Env> {
 
   webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
     const s = ws.deserializeAttachment() as Session | null;
-    if (!s || !this.config || typeof raw !== "string" || raw.length > MAX_TEXT * 2) return;
-    let m: { t?: unknown; cid?: unknown; text?: unknown; after?: unknown; before?: unknown; name?: unknown };
+    if (!s || !this.config || typeof raw !== "string" || raw.length > MAX_BODY + 200) return;
+    let m: { t?: unknown; cid?: unknown; body?: unknown; after?: unknown; before?: unknown };
     try { m = JSON.parse(raw); } catch { return; }
     if (!m || typeof m !== "object") return;
 
-    if (m.t === "send" && isCid(m.cid) && typeof m.text === "string") {
-      const text = m.text.trim().slice(0, MAX_TEXT);
-      if (!text) return;
+    if (m.t === "send" && isCid(m.cid) && isBody(m.body)) {
       // 再接続後の送り直しなら、保存済みのものを本人に返すだけにする
       const existing = this.find(s.member, m.cid);
       if (existing) ws.send(JSON.stringify({ t: "msg", m: view(existing, s.member) }));
-      else this.broadcast(this.insert(s, m.cid, text, null, null, null));
-    } else if (m.t === "name" && typeof m.name === "string") {
-      // 変わるのはこれからの発言だけ。過去の発言は、その時の名前のまま残す
-      const name = m.name.trim().slice(0, MAX_NAME);
-      if (!name) return;
-      this.sql.exec("UPDATE sessions SET name = ? WHERE hash = ?", name, s.hash);
-      ws.serializeAttachment({ ...s, name } satisfies Session);
+      else this.broadcast(this.insert(s, m.cid, m.body, null));
     } else if (m.t === "sync" && Number.isSafeInteger(m.after)) {
       // 切れていた間の分
       const rows = this.sql.exec<Row>("SELECT * FROM messages WHERE id > ? ORDER BY id LIMIT ?", m.after as number, SYNC_MAX).toArray();
@@ -213,10 +209,10 @@ export class Room extends DurableObject<Env> {
     return this.sql.exec<Row>("SELECT * FROM messages WHERE member = ? AND cid = ?", member, cid).toArray()[0];
   }
 
-  private insert(s: Session, cid: string, text: string | null, image: string | null, w: number | null, h: number | null): Row {
+  private insert(s: Session, cid: string, body: string, image: string | null): Row {
     return this.sql.exec<Row>(
-      "INSERT INTO messages (cid, member, name, text, image, w, h, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
-      cid, s.member, s.name, text, image, w, h, Date.now(),
+      "INSERT INTO messages (cid, member, body, image, at) VALUES (?, ?, ?, ?, ?) RETURNING *",
+      cid, s.member, body, image, Date.now(),
     ).one();
   }
 
@@ -232,19 +228,14 @@ export class Room extends DurableObject<Env> {
 /** 相手に渡すのは表示に要るものだけ。cid は本人の送信確認にだけ使う */
 function view(r: Row, member: string) {
   const mine = r.member === member;
-  return { id: r.id, mine, cid: mine ? r.cid : undefined, name: r.name, text: r.text, image: r.image, w: r.w, h: r.h, at: r.at };
+  return { id: r.id, mine, cid: mine ? r.cid : undefined, body: r.body, image: r.image, at: r.at };
 }
 
 export function isCid(v: unknown): v is string {
   return typeof v === "string" && /^[\w-]{8,64}$/.test(v);
 }
 
-/** 送られてきた種類は信用せず、中身の先頭で見分ける（SVG や HTML は受けない） */
-function sniff(b: Uint8Array): string | null {
-  const s = String.fromCharCode(...b);
-  if (s.startsWith("\x89PNG\r\n\x1a\n")) return "image/png";
-  if (s.startsWith("\xff\xd8\xff")) return "image/jpeg";
-  if (s.startsWith("GIF87a") || s.startsWith("GIF89a")) return "image/gif";
-  if (s.startsWith("RIFF") && s.slice(8, 12) === "WEBP") return "image/webp";
-  return null;
+/** 暗号文（base64url）。中身が正しいかは、受け取ったブラウザが復号する時に分かる */
+export function isBody(v: unknown): v is string {
+  return typeof v === "string" && v.length <= MAX_BODY && /^[\w-]{38,}$/.test(v);
 }
