@@ -1,0 +1,243 @@
+import { DurableObject } from "cloudflare:workers";
+import { type Env, Throttle, randomId, sha256 } from "./util";
+
+/** 入室の有効期間。接続や画像の読み込みのたびに延びる */
+const SESSION_MS = 24 * 60 * 60 * 1000;
+/** 同じ人が続けて間違えられる回数と、そのあと止める時間 */
+const MAX_MISSES = 3;
+const LOCK_MS = 30 * 1000;
+const PAGE = 50;
+const SYNC_MAX = 200;
+export const MAX_TEXT = 4000;
+/** SQLite の Durable Object は 1 行 2MB まで */
+export const MAX_IMAGE = 1_900_000;
+
+type Config = { name: string; salt: string; pinHash: string };
+type Session = { hash: string; member: string; name: string };
+type Row = {
+  id: number; cid: string; member: string; name: string; text: string | null;
+  image: string | null; w: number | null; h: number | null; at: number;
+};
+
+/** チャット 1 つにつき 1 個。発言・画像・PIN・入室中の接続をすべてここで持つ */
+export class Room extends DurableObject<Env> {
+  private sql = this.ctx.storage.sql;
+  private throttle = new Throttle(this.sql, 60 * 60 * 1000);
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+  }
+
+  private get config(): Config | undefined {
+    return this.ctx.storage.kv.get<Config>("config");
+  }
+
+  // ---- 管理画面から ----
+
+  async create(name: string, pin: string) {
+    const salt = randomId();
+    const pinHash = await sha256(`${salt}:${pin}`);
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, cid TEXT NOT NULL, member TEXT NOT NULL, name TEXT NOT NULL,
+      text TEXT, image TEXT, w INTEGER, h INTEGER, at INTEGER NOT NULL, UNIQUE (member, cid))`);
+    this.sql.exec("CREATE TABLE IF NOT EXISTS images (id TEXT PRIMARY KEY, type TEXT NOT NULL, data BLOB NOT NULL)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, member TEXT NOT NULL, name TEXT NOT NULL, expiresAt INTEGER NOT NULL)");
+    this.sql.exec(Throttle.SCHEMA);
+    this.sql.exec("CREATE TABLE IF NOT EXISTS misses (who TEXT PRIMARY KEY, n INTEGER NOT NULL, lockedUntil INTEGER NOT NULL, at INTEGER NOT NULL)");
+    this.ctx.storage.kv.put("config", { name, salt, pinHash } satisfies Config);
+  }
+
+  /** PIN を変えると、入室中の人も全員いったん外に出す */
+  async changePin(pin: string): Promise<boolean> {
+    const config = this.config;
+    if (!config) return false;
+    const salt = randomId();
+    const pinHash = await sha256(`${salt}:${pin}`);
+    this.ctx.storage.kv.put("config", { ...config, salt, pinHash });
+    this.sql.exec("DELETE FROM sessions");
+    this.throttle.clear();
+    this.sql.exec("DELETE FROM misses");
+    this.closeAll("pin");
+    return true;
+  }
+
+  async destroy() {
+    this.closeAll("gone");
+    await this.ctx.storage.deleteAll();
+  }
+
+  private closeAll(reason: "pin" | "gone") {
+    const code = reason === "gone" ? 4404 : 4401;
+    for (const ws of this.ctx.getWebSockets()) {
+      // 切断がブラウザに届くまで 10 秒ほどかかることがあるので、先に知らせて、権限もここで消す
+      ws.serializeAttachment(null);
+      try { ws.send(JSON.stringify({ t: "bye", code })); } catch { /* 閉じかけの接続 */ }
+      ws.close(code, reason);
+    }
+  }
+
+  // ---- 参加者から ----
+
+  async join(pin: string, name: string, device: string, who: string):
+    Promise<{ token: string; room: string } | { error: "bad" | "locked" | "gone" } | { error: "wait"; seconds: number }> {
+    const config = this.config;
+    if (!config) return { error: "gone" };
+    const wait = this.lockedFor(who);
+    if (wait) return { error: "wait", seconds: wait };
+    // 回線を変えながらの総当たりに備えて、チャット全体でも 1 時間に 30 回の失敗で止める
+    const attempt = this.throttle.take(who, Infinity, 30);
+    if (attempt === null) return { error: "locked" };
+    // 同時に送って回数をすり抜けられないよう、照合の前に 1 回と数えておく
+    this.countMiss(who);
+    const ok = (await sha256(`${config.salt}:${pin}`)) === config.pinHash;
+    // 同じ端末の過去の発言を「自分」と分かるようにする。値そのものは保存しない
+    const member = await sha256(`${device}:member`);
+    const token = randomId(32);
+    const hash = await sha256(token);
+    // 待っている間に PIN の変更や削除があれば、やり直してもらう
+    if (this.config?.pinHash !== config.pinHash) return { error: this.config ? "bad" : "gone" };
+    if (!ok) {
+      const seconds = this.lockedFor(who);
+      return seconds ? { error: "wait", seconds } : { error: "bad" };
+    }
+    this.throttle.release(attempt);
+    this.sql.exec("DELETE FROM misses WHERE who = ?", who);
+    this.sql.exec("DELETE FROM sessions WHERE expiresAt < ?", Date.now());
+    this.sql.exec("INSERT INTO sessions VALUES (?, ?, ?, ?)", hash, member, name, Date.now() + SESSION_MS);
+    return { token, room: config.name };
+  }
+
+  /** 止めている残り秒数。止めていなければ 0 */
+  private lockedFor(who: string): number {
+    const row = this.sql.exec<{ lockedUntil: number }>("SELECT lockedUntil FROM misses WHERE who = ?", who).toArray()[0];
+    return Math.max(0, Math.ceil(((row?.lockedUntil ?? 0) - Date.now()) / 1000));
+  }
+
+  private countMiss(who: string) {
+    const now = Date.now();
+    this.sql.exec("DELETE FROM misses WHERE at < ?", now - 60 * 60 * 1000);
+    const n = (this.sql.exec<{ n: number }>("SELECT n FROM misses WHERE who = ?", who).toArray()[0]?.n ?? 0) + 1;
+    const lock = n >= MAX_MISSES;
+    this.sql.exec("INSERT OR REPLACE INTO misses VALUES (?, ?, ?, ?)", who, lock ? 0 : n, lock ? now + LOCK_MS : 0, now);
+  }
+
+  private async session(token: string): Promise<Session | null> {
+    const hash = await sha256(token);
+    if (!this.config) return null;
+    const now = Date.now();
+    return this.sql.exec<Session>(
+      "UPDATE sessions SET expiresAt = ? WHERE hash = ? AND expiresAt > ? RETURNING hash, member, name",
+      now + SESSION_MS, hash, now,
+    ).toArray()[0] ?? null;
+  }
+
+  async leave(token: string) {
+    const s = await this.session(token);
+    if (s) this.sql.exec("DELETE FROM sessions WHERE hash = ?", s.hash);
+  }
+
+  async addImage(token: string, cid: string, data: ArrayBuffer, w: number, h: number): Promise<"ok" | "auth" | "type" | "size"> {
+    const s = await this.session(token);
+    if (!s) return "auth";
+    if (data.byteLength > MAX_IMAGE) return "size";
+    const type = sniff(new Uint8Array(data, 0, Math.min(16, data.byteLength)));
+    if (!type) return "type";
+    const existing = this.find(s.member, cid);
+    if (existing) return "ok";
+    const id = randomId();
+    const row = this.ctx.storage.transactionSync(() => {
+      this.sql.exec("INSERT INTO images VALUES (?, ?, ?)", id, type, data);
+      return this.insert(s, cid, null, id, w, h);
+    });
+    this.broadcast(row);
+    return "ok";
+  }
+
+  async getImage(token: string, id: string): Promise<{ type: string; data: ArrayBuffer } | "auth" | "none"> {
+    if (!(await this.session(token))) return "auth";
+    return this.sql.exec<{ type: string; data: ArrayBuffer }>("SELECT type, data FROM images WHERE id = ?", id).toArray()[0] ?? "none";
+  }
+
+  /** WebSocket の接続。token は Sec-WebSocket-Protocol の 2 つ目で受け取る（URL に残さないため） */
+  async fetch(request: Request): Promise<Response> {
+    const token = (request.headers.get("Sec-WebSocket-Protocol") ?? "").split(",")[1]?.trim() ?? "";
+    const s = await this.session(token);
+    const [client, server] = Object.values(new WebSocketPair());
+    if (!s) {
+      // 接続前に断ると、ブラウザからは通信エラーと区別がつかないので、つないでから理由を返す
+      server.accept();
+      server.close(this.config ? 4401 : 4404, "auth");
+    } else {
+      this.ctx.acceptWebSocket(server);
+      server.serializeAttachment(s);
+    }
+    return new Response(null, { status: 101, webSocket: client, headers: { "Sec-WebSocket-Protocol": "talkrr" } });
+  }
+
+  webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
+    const s = ws.deserializeAttachment() as Session | null;
+    if (!s || !this.config || typeof raw !== "string" || raw.length > MAX_TEXT * 2) return;
+    let m: { t?: unknown; cid?: unknown; text?: unknown; after?: unknown; before?: unknown };
+    try { m = JSON.parse(raw); } catch { return; }
+    if (!m || typeof m !== "object") return;
+
+    if (m.t === "send" && isCid(m.cid) && typeof m.text === "string") {
+      const text = m.text.trim().slice(0, MAX_TEXT);
+      if (!text) return;
+      // 再接続後の送り直しなら、保存済みのものを本人に返すだけにする
+      const existing = this.find(s.member, m.cid);
+      if (existing) ws.send(JSON.stringify({ t: "msg", m: view(existing, s.member) }));
+      else this.broadcast(this.insert(s, m.cid, text, null, null, null));
+    } else if (m.t === "sync" && Number.isSafeInteger(m.after)) {
+      // 切れていた間の分
+      const rows = this.sql.exec<Row>("SELECT * FROM messages WHERE id > ? ORDER BY id LIMIT ?", m.after as number, SYNC_MAX).toArray();
+      ws.send(JSON.stringify({ t: "sync", list: rows.map((r) => view(r, s.member)), more: rows.length === SYNC_MAX }));
+    } else if (m.t === "history") {
+      const before = Number.isSafeInteger(m.before) ? (m.before as number) : Number.MAX_SAFE_INTEGER;
+      const rows = this.sql.exec<Row>("SELECT * FROM messages WHERE id < ? ORDER BY id DESC LIMIT ?", before, PAGE + 1).toArray();
+      const more = rows.length > PAGE;
+      const list = rows.slice(0, PAGE).reverse().map((r) => view(r, s.member));
+      ws.send(JSON.stringify({ t: "history", list, more }));
+    }
+  }
+
+  private find(member: string, cid: string): Row | undefined {
+    return this.sql.exec<Row>("SELECT * FROM messages WHERE member = ? AND cid = ?", member, cid).toArray()[0];
+  }
+
+  private insert(s: Session, cid: string, text: string | null, image: string | null, w: number | null, h: number | null): Row {
+    return this.sql.exec<Row>(
+      "INSERT INTO messages (cid, member, name, text, image, w, h, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+      cid, s.member, s.name, text, image, w, h, Date.now(),
+    ).one();
+  }
+
+  private broadcast(row: Row) {
+    for (const ws of this.ctx.getWebSockets()) {
+      const s = ws.deserializeAttachment() as Session | null;
+      if (!s) continue;
+      try { ws.send(JSON.stringify({ t: "msg", m: view(row, s.member) })); } catch { /* 閉じかけの接続 */ }
+    }
+  }
+}
+
+/** 相手に渡すのは表示に要るものだけ。cid は本人の送信確認にだけ使う */
+function view(r: Row, member: string) {
+  const mine = r.member === member;
+  return { id: r.id, mine, cid: mine ? r.cid : undefined, name: r.name, text: r.text, image: r.image, w: r.w, h: r.h, at: r.at };
+}
+
+export function isCid(v: unknown): v is string {
+  return typeof v === "string" && /^[\w-]{8,64}$/.test(v);
+}
+
+/** 送られてきた種類は信用せず、中身の先頭で見分ける（SVG や HTML は受けない） */
+function sniff(b: Uint8Array): string | null {
+  const s = String.fromCharCode(...b);
+  if (s.startsWith("\x89PNG\r\n\x1a\n")) return "image/png";
+  if (s.startsWith("\xff\xd8\xff")) return "image/jpeg";
+  if (s.startsWith("GIF87a") || s.startsWith("GIF89a")) return "image/gif";
+  if (s.startsWith("RIFF") && s.slice(8, 12) === "WEBP") return "image/webp";
+  return null;
+}

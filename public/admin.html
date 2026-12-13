@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>管理画面</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/admin.js"></script>
+</head>
+<body>
+<main id="gate" class="gate" hidden>
+  <form id="login">
+    <h1>管理画面</h1>
+    <label>パスワード<input name="password" type="password" autocomplete="current-password" required></label>
+    <button class="primary">ログイン</button>
+    <p class="error" role="alert"></p>
+  </form>
+</main>
+<main id="admin" hidden>
+  <header><h1>チャットの管理</h1><button id="logout">ログアウト</button></header>
+  <section>
+    <form id="create">
+      <label>チャットの名前<input name="name" maxlength="50" placeholder="チャット" autocomplete="off"></label>
+      <label>PIN（数字 4 桁）<input name="pin" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required autocomplete="off"></label>
+      <button class="primary">作成</button>
+    </form>
+    <p class="error" role="alert"></p>
+  </section>
+  <section>
+    <p id="empty" class="sub" hidden>まだチャットはありません。</p>
+    <ul id="rooms"></ul>
+  </section>
+</main>
+</body>
+</html>
