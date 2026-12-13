@@ -83,7 +83,23 @@ test("ページに検索よけと参照元を送らない指定が付く", async
   assert.match(r.headers.get("x-robots-tag"), /noindex/);
   assert.equal(r.headers.get("referrer-policy"), "no-referrer");
   assert.match(r.headers.get("content-security-policy"), /default-src 'none'/);
-  assert.equal((await fetch(`${B}/`)).status, 404);
+  assert.equal((await fetch(`${B}/home`)).status, 404);
+});
+
+test("アプリとしてインストールするためのファイルを配る", async () => {
+  const home = await fetch(`${B}/`);
+  assert.equal(home.status, 200);
+  assert.match(home.headers.get("content-security-policy"), /manifest-src 'self'/);
+  const r = await fetch(`${B}/manifest.webmanifest`);
+  assert.match(r.headers.get("content-type"), /manifest\+json/);
+  const m = await r.json();
+  for (const { src, sizes } of m.icons) {
+    const icon = await fetch(B + src);
+    assert.equal(icon.headers.get("content-type"), "image/png");
+    const png = Buffer.from(await icon.arrayBuffer());
+    assert.equal(`${png.readUInt32BE(16)}x${png.readUInt32BE(20)}`, sizes);
+  }
+  assert.equal((await fetch(`${B}/icon-180.png`)).status, 200);
 });
 
 test("PIN を 3 回続けて間違えると 30 秒止まり、過ぎると入れる", async () => {

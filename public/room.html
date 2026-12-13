@@ -5,6 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <meta name="robots" content="noindex">
 <title>ENTER PIN</title>
+<meta name="theme-color" content="#f6f7f8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#14171a" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="talkrr">
+<link rel="apple-touch-icon" href="/icon-180.png">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/style.css">
 <script type="module" src="/room.js"></script>
@@ -54,6 +59,11 @@
   <label class="switch"><span>自動退室<small>画面が隠れたら PIN の入力に戻る</small></span><input id="autolock" type="checkbox" role="switch"></label>
   <label class="switch"><span>通知<small>ページを閉じていても届く</small></span><input id="notify" type="checkbox" role="switch"></label>
   <p class="sub">この部屋だけの設定です。このブラウザに保存されます。</p>
+  <div id="install" hidden>
+    <button id="install-button" type="button">アプリをインストール</button>
+    <p id="install-help" class="sub"></p>
+  </div>
+  <a id="all-rooms" href="/" hidden>部屋の一覧へ</a>
   <button id="close-settings" type="button">閉じる</button>
 </dialog>
 <dialog id="viewer" aria-label="画像"><img alt="拡大した画像"></dialog>

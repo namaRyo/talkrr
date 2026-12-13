@@ -5,7 +5,7 @@ export { Registry } from "./registry";
 
 const HEADERS: Record<string, string> = {
   "Content-Security-Policy":
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",
@@ -48,9 +48,10 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
   }
 
   if (request.method !== "GET" && request.method !== "HEAD") return new Response("Method Not Allowed", { status: 405 });
+  if (path === "/") return page(env, url, "/home", request);
   if (path === "/admin") return page(env, url, "/admin", request);
   if (/^\/r\/[\w-]{22}$/.test(path)) return page(env, url, "/room", request);
-  if (/^\/[\w-]+\.(js|css|svg)$/.test(path)) return page(env, url, path, request);
+  if (/^\/[\w-]+\.(js|css|svg|png|webmanifest)$/.test(path)) return page(env, url, path, request);
   return new Response("Not Found", { status: 404 });
 }
 

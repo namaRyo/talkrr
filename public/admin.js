@@ -17,7 +17,7 @@ const keys = {
     memory.set(id, key);
     try { localStorage.setItem(`key:${id}`, key); } catch { alert("このブラウザには鍵を保存できません。ページを閉じる前に、必ず URL を控えてください。"); }
   },
-  remove(id) { memory.delete(id); try { localStorage.removeItem(`key:${id}`); } catch { /* 保存していない */ } },
+  remove(id) { memory.delete(id); try { localStorage.removeItem(`key:${id}`); localStorage.removeItem(`room:${id}`); } catch { /* 保存していない */ } },
 };
 
 async function api(path, method = "GET", body) {
@@ -55,6 +55,8 @@ async function load() {
   $("#rooms").replaceChildren(...rooms.map((r) => {
     const li = document.createElement("li");
     const key = keys.get(r.id);
+    // インストールしたアプリの部屋の一覧で使う
+    if (key) try { localStorage.setItem(`room:${r.id}`, r.name); } catch { /* 保存できなくても使える */ }
     const url = `${location.origin}/r/${r.id}#${key}`;
     const head = document.createElement("div");
     const name = document.createElement("strong");

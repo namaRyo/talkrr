@@ -1,5 +1,6 @@
 import { fromBase64, keyFromHash, openKey } from "/crypto.js";
 import { linkify } from "/linkify.js";
+import { canPrompt, install, installed, ios, knownRooms, setupInstall } from "/app.js";
 
 const $ = (s) => document.querySelector(s);
 const base = `/api/r/${location.pathname.split("/")[2]}`;
@@ -35,7 +36,7 @@ let jumpTo = null;
 // 鍵は URL の # の後ろにある。ブラウザはこの部分をサーバーに送らない
 // 一度入室すると部屋ごとに保存し、次からは # がなくても開ける（管理画面と同じ場所なので、そちらでも URL を出せる）
 const ROOM_ID = location.pathname.split("/")[2];
-const KEY_KEY = `key:${ROOM_ID}`;
+const KEY_KEY = `key:${ROOM_ID}`, ROOM_KEY = `room:${ROOM_ID}`;
 const keyText = keyFromHash(location.hash) ?? keyFromHash(store.get(KEY_KEY) ?? "");
 const keyReady = keyText ? openKey(keyText) : null;
 addEventListener("hashchange", () => location.reload());
@@ -68,7 +69,12 @@ const LOCK_KEY = `autolock:${ROOM_ID}`, NOTIFY_KEY = `notify:${ROOM_ID}`;
 let autoLock = store.get(LOCK_KEY) !== "off"; // 初めはオン
 $("#autolock").checked = autoLock;
 
-$("#open-settings").addEventListener("click", () => { $("#rename").value = myName; $("#settings").showModal(); });
+$("#open-settings").addEventListener("click", () => {
+  $("#rename").value = myName;
+  $("#all-rooms").hidden = knownRooms().length < 2;
+  showInstall();
+  $("#settings").showModal();
+});
 $("#close-settings").addEventListener("click", () => $("#settings").close());
 $("#settings").addEventListener("click", (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
 // 変えた名前は、これからの発言に付く。空にした時は元に戻す
@@ -78,6 +84,21 @@ $("#autolock").addEventListener("change", (e) => {
   autoLock = e.target.checked;
   store.set(LOCK_KEY, autoLock ? "on" : "off");
 });
+
+// ---- アプリとしてのインストール ----
+
+function showInstall() {
+  $("#install").hidden = installed();
+  $("#install-button").hidden = !canPrompt();
+  $("#install-help").hidden = canPrompt();
+  $("#install-help").textContent = ios
+    ? "アプリとして使うには、共有ボタン →「ホーム画面に追加」を押してください（部屋ごとに追加します）。"
+    : "アプリとして使うには、ブラウザのメニュー →「ホーム画面に追加」か「インストール」を押してください。";
+}
+setupInstall(showInstall);
+$("#install-button").addEventListener("click", () => install().catch(console.error).finally(showInstall));
+// iPhone では今の URL がそのままアプリの入口になる。保存した鍵で開いた時も、URL に鍵を戻しておく
+if (ios && keyText && !keyFromHash(location.hash)) window.history.replaceState(null, "", `#${keyText}`);
 
 // ---- PIN ----
 
@@ -111,6 +132,7 @@ $("#join").addEventListener("submit", async (e) => {
       token = data.token;
       pushKey = data.pushKey;
       store.set(KEY_KEY, keyText); // 正しい鍵だと確かめられた時だけ保存する
+      store.set(ROOM_KEY, data.room);
       $("#chat h1").textContent = data.room;
       $("#gate").hidden = true;
       const name = myName || store.get(NAME_KEY);
@@ -181,7 +203,7 @@ function hold(seconds) {
 
 /** 削除された部屋の鍵と名前を、ブラウザから消す */
 function forget() {
-  for (const k of [KEY_KEY, NAME_KEY, LOCK_KEY, NOTIFY_KEY]) store.remove(k);
+  for (const k of [KEY_KEY, ROOM_KEY, NAME_KEY, LOCK_KEY, NOTIFY_KEY]) store.remove(k);
   registration().then((r) => r && Promise.all([r.unregister(), removeRoomName()])).catch(() => {});
 }
 
@@ -754,10 +776,12 @@ $("#notify").addEventListener("change", async (e) => {
     closeNotices();
     return unsubscribe().catch(console.error);
   }
-  if (!supported) { set(false); return alert("このブラウザでは通知を使えません。"); }
+  if (!supported) { set(false); return alert(ios && !installed()
+    ? "iPhone では、ホーム画面に追加したアプリの中でだけ通知を使えます。\n共有ボタン →「ホーム画面に追加」で追加し、そのアプリから開いてください。"
+    : "このブラウザでは通知を使えません。"); }
   if (Notification.permission !== "granted" && (await Notification.requestPermission()) !== "granted") {
     set(false);
-    return alert("このサイトの通知が許可されていません。\nアドレスバーの左のアイコン →「権限」→「通知」をオンにして、ページを読み込み直してください。");
+    return alert(installed() ? "通知が許可されていません。\nスマホの設定で talkrr の通知をオンにして、アプリを開き直してください。" : "このサイトの通知が許可されていません。\nアドレスバーの左のアイコン →「権限」→「通知」をオンにして、ページを読み込み直してください。");
   }
   set(true);
   input.disabled = true;

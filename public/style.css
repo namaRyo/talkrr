@@ -33,6 +33,9 @@ label input { color: var(--text); font-size: 1rem; }
 #join { text-align: center; gap: .75rem; }
 #join label { display: block; letter-spacing: .15em; }
 
+.rooms { width: min(20rem, 100%); display: grid; gap: .75rem; }
+.rooms a { border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 8px; padding: .8rem 1rem; text-decoration: none; overflow-wrap: anywhere; }
+
 /* チャット */
 #chat { height: 100dvh; display: grid; grid-template-rows: auto 1fr auto; max-width: 50rem; margin: 0 auto; }
 #chat > * { min-width: 0; }
@@ -103,3 +106,5 @@ footer { border-top: 1px solid var(--line); padding: .6rem 1rem calc(.6rem + env
 .switch input:checked { background: var(--accent); }
 .switch input:checked::after { transform: translateX(1.15rem); }
 #settings .sub { margin: 0; }
+#install { display: grid; gap: .5rem; }
+#all-rooms { color: var(--accent); }
