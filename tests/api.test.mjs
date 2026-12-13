@@ -173,6 +173,30 @@ test("URL の鍵がないと、PIN が正しくても入れず、PIN の当た�
   assert.equal((await admin("rooms", { name: "x", pin: "1234" })).status, 400);
 });
 
+test("画面を隠している間は、新着の有無だけが届き、発言も画像も読めない", async () => {
+  const id = await newRoom(), token = await tokenOf(id, "1234", "A");
+  const a = open(id, token), b = open(id, await tokenOf(id, "1234", "B"));
+  await Promise.all([a.opened, b.opened]);
+  a.send({ t: "watch" });
+  a.send({ t: "history" });
+  a.send({ t: "send", cid: "cid-00001", body: await K.seal("x") });
+  const say = async (cid) => { b.send({ t: "send", cid, body: await K.seal("x") }); return b.next(); };
+  await say("cid-00002");
+  assert.deepEqual(await a.next(), { t: "new" });
+  const { iv, data } = await K.sealBytes(PNG);
+  const up = await fetch(`${B}/api/r/${id}/image?cid=cid-00003`, { method: "POST", body: data, headers: { Authorization: `Bearer ${token}`, "X-Message": await K.seal({ iv }) } });
+  assert.equal(up.status, 401);
+  assert.equal((await fetch(`${B}/api/r/${id}/image/${"A".repeat(22)}`, { headers: { Authorization: `Bearer ${token}` } })).status, 401);
+  // つなぎ直しても、元の権限には戻らない
+  a.close();
+  const a2 = open(id, token);
+  await a2.opened;
+  a2.send({ t: "history" });
+  assert.equal((await say("cid-00004")).m.id, 2);
+  assert.deepEqual(await a2.next(), { t: "new" });
+  a2.close(); b.close();
+});
+
 test("サーバーの保存ファイルに平文が残らない", async () => {
   const id = await newRoom(), a = open(id, await tokenOf(id, "1234"));
   await a.opened;

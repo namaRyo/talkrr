@@ -15,7 +15,8 @@ export const MAX_IMAGE = 1_900_000 + 16;
 
 /** check は、URL の鍵を持っていることの証明。鍵そのものはサーバーには来ない */
 type Config = { name: string; salt: string; pinHash: string; check: string };
-type Session = { hash: string; member: string };
+/** watch が 1 の間は、画面を隠している人。新着があったことだけを知らせ、発言や画像は渡さない */
+type Session = { hash: string; member: string; watch: number };
 type Row = {
   id: number; cid: string; member: string; body: string; image: string | null; at: number;
 };
@@ -44,7 +45,7 @@ export class Room extends DurableObject<Env> {
       id INTEGER PRIMARY KEY AUTOINCREMENT, cid TEXT NOT NULL, member TEXT NOT NULL,
       body TEXT NOT NULL, image TEXT, at INTEGER NOT NULL, UNIQUE (member, cid))`);
     this.sql.exec("CREATE TABLE IF NOT EXISTS images (id TEXT PRIMARY KEY, data BLOB NOT NULL)");
-    this.sql.exec("CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, member TEXT NOT NULL, expiresAt INTEGER NOT NULL)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, member TEXT NOT NULL, watch INTEGER NOT NULL, expiresAt INTEGER NOT NULL)");
     this.sql.exec(Throttle.SCHEMA);
     this.sql.exec("CREATE TABLE IF NOT EXISTS misses (who TEXT PRIMARY KEY, n INTEGER NOT NULL, lockedUntil INTEGER NOT NULL, at INTEGER NOT NULL)");
     this.ctx.storage.kv.put("config", { name, salt, pinHash, check } satisfies Config);
@@ -112,7 +113,7 @@ export class Room extends DurableObject<Env> {
     this.throttle.release(attempt);
     this.sql.exec("DELETE FROM misses WHERE who = ?", who);
     this.sql.exec("DELETE FROM sessions WHERE expiresAt < ?", Date.now());
-    this.sql.exec("INSERT INTO sessions VALUES (?, ?, ?)", hash, member, Date.now() + SESSION_MS);
+    this.sql.exec("INSERT INTO sessions VALUES (?, ?, 0, ?)", hash, member, Date.now() + SESSION_MS);
     return { token, room: config.name };
   }
 
@@ -135,7 +136,7 @@ export class Room extends DurableObject<Env> {
     if (!this.config) return null;
     const now = Date.now();
     return this.sql.exec<Session>(
-      "UPDATE sessions SET expiresAt = ? WHERE hash = ? AND expiresAt > ? RETURNING hash, member",
+      "UPDATE sessions SET expiresAt = ? WHERE hash = ? AND expiresAt > ? RETURNING hash, member, watch",
       now + SESSION_MS, hash, now,
     ).toArray()[0] ?? null;
   }
@@ -147,7 +148,7 @@ export class Room extends DurableObject<Env> {
 
   async addImage(token: string, cid: string, body: string, data: ArrayBuffer): Promise<"ok" | "auth" | "size"> {
     const s = await this.session(token);
-    if (!s) return "auth";
+    if (!s || s.watch) return "auth";
     if (data.byteLength > MAX_IMAGE) return "size";
     if (this.find(s.member, cid)) return "ok";
     const id = randomId();
@@ -160,7 +161,8 @@ export class Room extends DurableObject<Env> {
   }
 
   async getImage(token: string, id: string): Promise<ArrayBuffer | "auth" | "none"> {
-    if (!(await this.session(token))) return "auth";
+    const s = await this.session(token);
+    if (!s || s.watch) return "auth";
     return this.sql.exec<{ data: ArrayBuffer }>("SELECT data FROM images WHERE id = ?", id).toArray()[0]?.data ?? "none";
   }
 
@@ -182,12 +184,16 @@ export class Room extends DurableObject<Env> {
 
   webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
     const s = ws.deserializeAttachment() as Session | null;
-    if (!s || !this.config || typeof raw !== "string" || raw.length > MAX_BODY + 200) return;
+    if (!s || s.watch || !this.config || typeof raw !== "string" || raw.length > MAX_BODY + 200) return;
     let m: { t?: unknown; cid?: unknown; body?: unknown; after?: unknown; before?: unknown };
     try { m = JSON.parse(raw); } catch { return; }
     if (!m || typeof m !== "object") return;
 
-    if (m.t === "send" && isCid(m.cid) && isBody(m.body)) {
+    if (m.t === "watch") {
+      // 元に戻す方法はない。発言を見るには、PIN を入れて新しく入室する
+      this.sql.exec("UPDATE sessions SET watch = 1 WHERE hash = ?", s.hash);
+      ws.serializeAttachment({ ...s, watch: 1 } satisfies Session);
+    } else if (m.t === "send" && isCid(m.cid) && isBody(m.body)) {
       // 再接続後の送り直しなら、保存済みのものを本人に返すだけにする
       const existing = this.find(s.member, m.cid);
       if (existing) ws.send(JSON.stringify({ t: "msg", m: view(existing, s.member) }));
@@ -220,7 +226,8 @@ export class Room extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) {
       const s = ws.deserializeAttachment() as Session | null;
       if (!s) continue;
-      try { ws.send(JSON.stringify({ t: "msg", m: view(row, s.member) })); } catch { /* 閉じかけの接続 */ }
+      if (s.watch && s.member === row.member) continue;
+      try { ws.send(JSON.stringify(s.watch ? { t: "new" } : { t: "msg", m: view(row, s.member) })); } catch { /* 閉じかけの接続 */ }
     }
   }
 }

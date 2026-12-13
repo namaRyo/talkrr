@@ -26,8 +26,7 @@
 <main id="chat" hidden>
   <header>
     <h1></h1>
-    <button id="rename" type="button" title="名前を変更"></button>
-    <button id="notify" type="button" aria-pressed="false">通知 オフ</button>
+    <button id="open-settings" type="button">設定</button>
     <button id="exit" type="button">退室</button>
   </header>
   <div id="log" role="log" tabindex="0" aria-label="発言">
@@ -49,6 +48,14 @@
     </form>
   </footer>
 </main>
+<dialog id="settings" aria-labelledby="settings-title">
+  <h1 id="settings-title">設定</h1>
+  <label>名前<input id="rename" maxlength="20" autocomplete="off"></label>
+  <label class="switch"><span>自動退室<small>画面が隠れたら PIN の入力に戻る</small></span><input id="autolock" type="checkbox" role="switch"></label>
+  <label class="switch"><span>通知<small>ページを開いている間だけ届く</small></span><input id="notify" type="checkbox" role="switch"></label>
+  <p class="sub">この部屋だけの設定です。このブラウザに保存されます。</p>
+  <button id="close-settings" type="button">閉じる</button>
+</dialog>
 <dialog id="viewer" aria-label="画像"><img alt="拡大した画像"></dialog>
 </body>
 </html>

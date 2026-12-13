@@ -13,6 +13,9 @@ const store = {
 
 // PIN と入室の鍵はメモリだけに置く。開き直すと消えるので、毎回 PIN が要る
 let token = null;
+let joined = false; // 発言を表示している間だけ true
+let watching = null; // 画面を隠している間の、新着の有無だけを受け取る鍵
+let draft = "";
 let ws = null;
 let lastId = 0;
 let oldestId = null;
@@ -55,15 +58,27 @@ const NAME_KEY = `name:${ROOM_ID}`;
 function setName(name) {
   myName = name;
   store.set(NAME_KEY, name);
-  $("#rename").textContent = name;
-  $("#rename").setAttribute("aria-label", `名前を変更（今は ${name}）`);
+  $("#rename").value = name;
 }
 
-$("#rename").addEventListener("click", () => {
-  const name = prompt("このチャットでの名前（20 文字まで）\nこれからの発言に付きます。", myName)?.trim().slice(0, 20);
-  if (!name || name === myName) return;
-  setName(name);
+// ---- 設定（部屋ごと・ブラウザごと） ----
+
+const LOCK_KEY = `autolock:${ROOM_ID}`, NOTIFY_KEY = `notify:${ROOM_ID}`;
+let autoLock = store.get(LOCK_KEY) !== "off"; // 初めはオン
+$("#autolock").checked = autoLock;
+
+$("#open-settings").addEventListener("click", () => { $("#rename").value = myName; $("#settings").showModal(); });
+$("#close-settings").addEventListener("click", () => $("#settings").close());
+$("#settings").addEventListener("click", (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
+// 変えた名前は、これからの発言に付く。空にした時は元に戻す
+$("#rename").addEventListener("change", (e) => setName(e.target.value.trim().slice(0, 20) || myName));
+$("#rename").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) e.target.blur(); });
+$("#autolock").addEventListener("change", (e) => {
+  autoLock = e.target.checked;
+  store.set(LOCK_KEY, autoLock ? "on" : "off");
 });
+
+// ---- PIN ----
 
 const pinInput = $("#pin");
 const gateError = $("#join .error");
@@ -92,6 +107,8 @@ $("#join").addEventListener("submit", async (e) => {
     });
     const data = await res.json();
     if (res.ok) {
+      leave(); // 隠れていた間の鍵は、ここで捨てる
+      disconnect(); watching = null;
       token = data.token;
       store.set(KEY_KEY, keyText); // 正しい鍵だと確かめられた時だけ保存する
       $("#chat h1").textContent = data.room;
@@ -119,11 +136,18 @@ $("#naming form").addEventListener("submit", (e) => {
 
 function enter(name) {
   setName(name);
+  joined = true;
+  entered.forEach((go) => go()); entered = [];
   $("#naming").hidden = true; $("#chat").hidden = false;
   title();
+  $("#text").value = draft; draft = ""; grow();
+  $("#waiting").append(...[...pending.values()].map((p) => p.el));
   $("#text").focus();
   connect();
 }
+let entered = [];
+/** 入室しているならすぐに、ロック中なら PIN を入れた後に進む */
+const whenJoined = () => (joined ? Promise.resolve() : new Promise((go) => entered.push(go)));
 
 $("#exit").addEventListener("click", () => {
   if (pending.size && !confirm("まだ送れていない発言があります。退室しますか？")) return;
@@ -132,7 +156,8 @@ $("#exit").addEventListener("click", () => {
 });
 /** 鍵をサーバー側でも無効にする。ページを閉じる時にも届くよう keepalive を付ける */
 function leave() {
-  if (token) fetch(`${base}/leave`, { method: "POST", headers: auth(), keepalive: true }).catch(() => {});
+  const t = token ?? watching;
+  if (t) fetch(`${base}/leave`, { method: "POST", headers: { Authorization: `Bearer ${t}` }, keepalive: true }).catch(() => {});
 }
 
 /** PIN を続けて間違えた時に、残り秒数を出して入力を止める（サーバー側でも止めている） */
@@ -155,27 +180,57 @@ function hold(seconds) {
 
 /** 削除された部屋の鍵と名前を、ブラウザから消す */
 function forget() {
-  store.remove(KEY_KEY); store.remove(NAME_KEY);
+  for (const k of [KEY_KEY, NAME_KEY, LOCK_KEY, NOTIFY_KEY]) store.remove(k);
 }
 
-/** 入室の画面に戻す。表示中の発言も消す */
-function kick(message) {
-  token = null; epoch++; lastId = 0; oldestId = null; unread = 0;
+function disconnect() {
   clearTimeout(retryTimer);
   const socket = ws;
   ws = null;
   socket?.close();
-  seen.clear(); pending.clear(); known.clear(); setReply(null); jumpTo = null; closeNotices(); title();
+}
+
+/** 入室の画面に戻す。表示中の発言は消す。書きかけと送信中のものは、PIN を入れた後に続きから使えるよう残す */
+function gate(message = "") {
+  token = null; joined = false; epoch++; lastId = 0; oldestId = null; unread = 0; retry = 0;
+  if (!$("#chat").hidden) draft = $("#text").value;
+  seen.clear(); known.clear(); setReply(null); jumpTo = null; title();
   for (const url of images.values()) url.then(URL.revokeObjectURL, () => {});
   images.clear();
   $("#list").replaceChildren(); $("#waiting").replaceChildren();
-  $("#viewer").close();
-  $("#text").value = ""; grow(); status("");
+  $("#viewer").close(); $("#settings").close();
+  $("#text").value = ""; status("");
   $("#chat h1").textContent = "";
   $("#chat").hidden = $("#naming").hidden = true; $("#gate").hidden = false;
   gateError.textContent = message;
   pinInput.focus();
 }
+
+/** 退室。残していたものもすべて捨てる */
+function kick(message) {
+  disconnect();
+  watching = null;
+  closeNotices();
+  gate(message);
+  pending.clear(); entered = []; draft = "";
+}
+
+/** 自動退室。画面が隠れたら、PIN の入力からやり直しにする。通知がオンなら、新着の有無だけは受け取り続ける */
+function lock() {
+  if (!token) return;
+  if (joined && notifyOn) {
+    watching = token;
+    if (!send({ t: "watch" })) reconnectLater();
+  } else {
+    leave();
+    disconnect();
+  }
+  gate();
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { if (autoLock || !joined) lock(); }
+  else if (!joined && !$("#gate").hidden) pinInput.focus();
+});
 
 // 「戻る」で復元されたページは、PIN を入れずに中身が見えてしまうので読み直す
 addEventListener("pageshow", (e) => { if (e.persisted) location.reload(); });
@@ -190,7 +245,7 @@ const auth = () => ({ Authorization: `Bearer ${token}` });
 
 function connect() {
   clearTimeout(retryTimer);
-  const socket = new WebSocket(`${location.origin.replace(/^http/, "ws")}${base}/ws`, ["talkrr", token]);
+  const socket = new WebSocket(`${location.origin.replace(/^http/, "ws")}${base}/ws`, ["talkrr", watching ?? token]);
   ws = socket;
   let alive = true;
   const beat = setInterval(() => {
@@ -205,15 +260,20 @@ function connect() {
     if (ws !== socket) return;
     ws = null;
     socket.close();
-    if (!token) return;
-    if (code === 4401) return kick("");
+    if (!token && !watching) return;
+    if (code === 4401) { // PIN が変わったなど
+      watching = null;
+      return gate(gateError.textContent);
+    }
     if (code === 4404) { forget(); return kick("NOT AVAILABLE"); }
-    status("接続が切れました。つなぎ直しています…");
-    retryTimer = setTimeout(connect, Math.min(30_000, 1000 * 2 ** retry++));
+    if (joined) status("接続が切れました。つなぎ直しています…");
+    reconnectLater();
   }
   socket.onclose = (e) => drop(e.code);
   socket.onopen = () => {
-    retry = 0; status(""); jumpTo = null;
+    retry = 0;
+    if (watching) return send({ t: "watch" });
+    status(""); jumpTo = null;
     if (oldestId === null) send({ t: "history" });
     else send({ t: "sync", after: lastId });
     for (const [cid, p] of pending) if (p.body) send({ t: "send", cid, body: p.body });
@@ -223,6 +283,11 @@ function connect() {
     if (e.data === "pong" || ws !== socket) return;
     const d = JSON.parse(e.data);
     if (d.t === "bye") return drop(d.code);
+    if (watching) { // ロック中。発言が届いても開かない
+      if ((d.t === "new" || (d.t === "msg" && !d.m.mine)) && !looking()) notice();
+      return;
+    }
+    if (d.t === "new") return;
     if (d.t === "sync" && d.more) send({ t: "sync", after: d.list.at(-1).id });
     // 復号には時間がかかるので、届いた順に 1 つずつ処理する
     const started = epoch;
@@ -234,6 +299,10 @@ function connect() {
   };
 }
 let inbox = Promise.resolve();
+function reconnectLater() {
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(connect, Math.min(30_000, 1000 * 2 ** retry++));
+}
 
 /** 暗号文を開いて、表示に要るものを足す。開けないものは、その旨を表示する */
 async function decrypt(m) {
@@ -246,8 +315,12 @@ async function decrypt(m) {
     return { ...m, name, reply, w: size(v.w), h: size(v.h), type: imageType(v.type), iv: String(v.iv) };
   } catch { return { ...m, broken: true, image: null, name: "", text: "（この発言は復号できません）" }; }
 }
-const send = (o) => ws?.readyState === 1 && ws.send(JSON.stringify(o));
-function reconnectNow() { if (token && !ws) { retry = 0; connect(); } }
+function send(o) {
+  if (ws?.readyState !== 1) return false;
+  ws.send(JSON.stringify(o));
+  return true;
+}
+function reconnectNow() { if ((joined || watching) && !ws) { retry = 0; connect(); } }
 addEventListener("online", reconnectNow);
 
 function status(text) {
@@ -337,7 +410,7 @@ function history(list, more) {
   if (jumpTo !== null) jump(jumpTo);
 }
 $("#older").addEventListener("click", (e) => {
-  if (send({ t: "history", before: oldestId }) !== false && ws) e.target.disabled = true;
+  if (send({ t: "history", before: oldestId })) e.target.disabled = true;
 });
 
 /** 番号の順になる場所に入れる。表示済みなら何もしない */
@@ -481,7 +554,7 @@ function waiting(el, cid) {
   const wrap = node("div", "msg mine pending");
   wrap.append(node("span", "sub", "送信中…"), el);
   pending.set(cid, { body: null, el: wrap });
-  $("#waiting").append(wrap);
+  if (joined) $("#waiting").append(wrap); // ロック中は、PIN を入れた時に出す
   toBottom();
 }
 
@@ -517,16 +590,16 @@ $("#pick").addEventListener("click", () => $("#file").click());
 $("#file").addEventListener("change", (e) => { sendImages([...e.target.files]); e.target.value = ""; });
 document.addEventListener("paste", (e) => {
   const files = [...(e.clipboardData?.files ?? [])].filter((f) => f.type.startsWith("image/"));
-  if (!token || !files.length) return;
+  if (!joined || !files.length) return;
   e.preventDefault();
   sendImages(files);
 });
 const chat = $("#chat");
-addEventListener("dragover", (e) => { e.preventDefault(); if (token) chat.classList.add("drop"); });
+addEventListener("dragover", (e) => { e.preventDefault(); if (joined) chat.classList.add("drop"); });
 addEventListener("dragleave", (e) => { if (!e.relatedTarget) chat.classList.remove("drop"); });
 addEventListener("drop", (e) => {
   e.preventDefault(); chat.classList.remove("drop");
-  if (token) sendImages([...e.dataTransfer.files].filter((f) => f.type.startsWith("image/")));
+  if (joined) sendImages([...e.dataTransfer.files].filter((f) => f.type.startsWith("image/")));
 });
 
 async function sendImages(files) {
@@ -542,9 +615,17 @@ async function sendImages(files) {
       const { iv, data } = await key.sealBytes(await blob.arrayBuffer());
       const body = await key.seal({ name: myName, w, h, type: blob.type, iv, reply });
       reply = undefined;
-      if (!token) return;
-      const res = await fetch(`${base}/image?cid=${cid}`, { method: "POST", headers: { ...auth(), "X-Message": body }, body: data });
-      if (res.status === 401) return kick("");
+      // 送る途中で画面が隠れてロックされたら、PIN を入れた後に送り直す（cid が同じなので重複しない）
+      let res;
+      for (;;) {
+        await whenJoined();
+        if (!pending.has(cid)) return; // 退室した
+        const used = token;
+        res = await fetch(`${base}/image?cid=${cid}`, { method: "POST", headers: { ...auth(), "X-Message": body }, body: data })
+          .catch((e) => { if (used === token) throw e; return null; });
+        if (res && res.status !== 401) break;
+        if (used === token) gate(); // 鍵の期限切れなど
+      }
       if (!res.ok) throw new Error("画像を送れませんでした。");
     } catch (e) {
       const p = pending.get(cid);
@@ -590,48 +671,50 @@ async function shrink(file) {
 
 const looking = () => !document.hidden && document.hasFocus();
 const supported = "Notification" in window;
-let notifyOn = supported && Notification.permission === "granted" && store.get("notify") === "on";
+let notifyOn = supported && Notification.permission === "granted" && store.get(NOTIFY_KEY) === "on";
 let worker = null;
 let open = [];
 if (supported && "serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").then(() => navigator.serviceWorker.ready).then((r) => (worker = r), () => {});
 }
 
-function showNotify() {
-  $("#notify").textContent = `通知 ${notifyOn ? "オン" : "オフ"}`;
-  $("#notify").setAttribute("aria-pressed", String(notifyOn));
-}
-$("#notify").addEventListener("click", async () => {
-  if (!supported) return alert("このブラウザでは通知を使えません。");
-  if (!notifyOn && Notification.permission !== "granted" && (await Notification.requestPermission()) !== "granted") {
-    return alert("ブラウザの設定で、このサイトの通知が許可されていません。");
+$("#notify").checked = notifyOn;
+$("#notify").addEventListener("change", async (e) => {
+  const input = e.target;
+  let refused = "";
+  if (input.checked) {
+    if (!supported) refused = "このブラウザでは通知を使えません。";
+    else if (Notification.permission !== "granted" && (await Notification.requestPermission()) !== "granted") {
+      refused = "ブラウザの設定で、このサイトの通知が許可されていません。";
+    }
   }
-  notifyOn = !notifyOn;
-  store.set("notify", notifyOn ? "on" : "off");
+  if (refused) input.checked = false;
+  notifyOn = input.checked;
+  store.set(NOTIFY_KEY, notifyOn ? "on" : "off");
   if (!notifyOn) closeNotices();
-  showNotify();
+  if (refused) alert(refused);
 });
-showNotify();
 
-/** 画面をのぞかれても困らないように、発言の中身や名前は出さない */
+/** 何の知らせか分からないように、サイトの名前だけを出す */
 async function notice() {
   if (!notifyOn) return;
-  const options = { body: "新しいメッセージがあります", tag: location.pathname, renotify: true, data: location.pathname };
+  const options = { tag: location.pathname, renotify: true, data: location.pathname };
   try {
-    const n = new Notification("チャット", options);
+    const n = new Notification("talkrr", options);
     n.onclick = () => { window.focus(); n.close(); };
     open.push(n);
-  } catch { await worker?.showNotification("チャット", options).catch(() => {}); }
+  } catch { await worker?.showNotification("talkrr", options).catch(() => {}); }
 }
 function closeNotices() {
   for (const n of open) n.close();
   open = [];
   worker?.getNotifications({ tag: location.pathname }).then((list) => list.forEach((n) => n.close()), () => {});
 }
-function title() { document.title = !token ? GATE_TITLE : unread ? `(${unread}) チャット` : "チャット"; }
+function title() { document.title = !token ? GATE_TITLE : unread ? `(${unread}) talkrr` : "talkrr"; }
 function seenAll() {
   if (!looking()) return;
-  if (unread) { unread = 0; title(); closeNotices(); }
+  if (unread) { unread = 0; title(); }
+  closeNotices();
   reconnectNow();
 }
 addEventListener("focus", seenAll);
