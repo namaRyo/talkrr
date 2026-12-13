@@ -24,7 +24,28 @@ const seen = new Set();
 
 const device = store.get("device") ?? uuid();
 store.set("device", device);
-$("#join [name=name]").value = store.get("name") ?? "";
+let myName = "";
+// 別のチャットの名前をうっかり使わないよう、チャットごとに保存し、初めてのチャットでは空欄にする
+const NAME_KEY = `name:${location.pathname.split("/")[2]}`;
+const savedName = store.get(NAME_KEY) ?? "";
+
+/** 名前はブラウザに保存し、次からは入力済みにする */
+function setName(name) {
+  myName = name;
+  store.set(NAME_KEY, name);
+  $("#join [name=name]").value = name;
+  $("#rename").textContent = name;
+  $("#rename").setAttribute("aria-label", `名前を変更（今は ${name}）`);
+}
+$("#join [name=name]").value = savedName;
+$(savedName ? "#join [name=pin]" : "#join [name=name]").focus();
+
+$("#rename").addEventListener("click", () => {
+  const name = prompt("このチャットでの名前（20 文字まで）\nこれからの発言に付きます。", myName)?.trim().slice(0, 20);
+  if (!name || name === myName) return;
+  setName(name);
+  send({ t: "name", name }); // 切れている時は、つながった時に送る
+});
 
 $("#join").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -32,7 +53,9 @@ $("#join").addEventListener("submit", async (e) => {
   const error = form.querySelector(".error");
   const submit = form.querySelector("button");
   const name = form.elements.name.value.trim();
-  error.textContent = ""; submit.disabled = true;
+  error.textContent = "";
+  if (!name) { error.textContent = "名前を入力してください。"; return form.elements.name.focus(); }
+  submit.disabled = true;
   try {
     const res = await fetch(`${base}/join`, {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -40,7 +63,7 @@ $("#join").addEventListener("submit", async (e) => {
     });
     const data = await res.json();
     if (res.ok) {
-      store.set("name", name);
+      setName(name);
       token = data.token;
       $("#chat h1").textContent = data.room;
       $("#gate").hidden = true; $("#chat").hidden = false;
@@ -134,6 +157,7 @@ function connect() {
   socket.onclose = (e) => drop(e.code);
   socket.onopen = () => {
     retry = 0; status("");
+    send({ t: "name", name: myName });
     if (oldestId === null) send({ t: "history" });
     else send({ t: "sync", after: lastId });
     for (const [cid, p] of pending) if (p.text !== undefined) send({ t: "send", cid, text: p.text });

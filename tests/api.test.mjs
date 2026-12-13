@@ -121,6 +121,24 @@ test("発言が全員に届き、送り直しても 1 件のまま", async () =>
   a.close(); b.close();
 });
 
+test("入室中に名前を変えると、これからの発言と画像だけに付く", async () => {
+  const id = await newRoom(), token = await tokenOf(id, "1234", "A");
+  const a = open(id, token);
+  await a.opened;
+  const say = async (cid) => { a.send({ t: "send", cid, text: "x" }); return (await a.next()).m; };
+  assert.equal((await say("cid-00001")).name, "A");
+  a.send({ t: "name", name: "   " });
+  assert.equal((await say("cid-00002")).name, "A");
+  a.send({ t: "name", name: ` ${"新".repeat(30)} ` });
+  const m = await say("cid-00003");
+  assert.deepEqual([m.name, m.mine], ["新".repeat(20), true]);
+  await fetch(`${B}/api/r/${id}/image?cid=cid-00004&w=1&h=1`, { method: "POST", body: PNG, headers: { Authorization: `Bearer ${token}` } });
+  assert.equal((await a.next()).m.name, "新".repeat(20));
+  a.send({ t: "history" });
+  assert.equal((await a.next()).list[0].name, "A");
+  a.close();
+});
+
 test("履歴は 50 件ずつ", async () => {
   const id = await newRoom();
   const a = open(id, await tokenOf(id, "1234"));

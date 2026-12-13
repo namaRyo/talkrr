@@ -9,6 +9,7 @@ const LOCK_MS = 30 * 1000;
 const PAGE = 50;
 const SYNC_MAX = 200;
 export const MAX_TEXT = 4000;
+export const MAX_NAME = 20;
 /** SQLite の Durable Object は 1 行 2MB まで */
 export const MAX_IMAGE = 1_900_000;
 
@@ -178,7 +179,7 @@ export class Room extends DurableObject<Env> {
   webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
     const s = ws.deserializeAttachment() as Session | null;
     if (!s || !this.config || typeof raw !== "string" || raw.length > MAX_TEXT * 2) return;
-    let m: { t?: unknown; cid?: unknown; text?: unknown; after?: unknown; before?: unknown };
+    let m: { t?: unknown; cid?: unknown; text?: unknown; after?: unknown; before?: unknown; name?: unknown };
     try { m = JSON.parse(raw); } catch { return; }
     if (!m || typeof m !== "object") return;
 
@@ -189,6 +190,12 @@ export class Room extends DurableObject<Env> {
       const existing = this.find(s.member, m.cid);
       if (existing) ws.send(JSON.stringify({ t: "msg", m: view(existing, s.member) }));
       else this.broadcast(this.insert(s, m.cid, text, null, null, null));
+    } else if (m.t === "name" && typeof m.name === "string") {
+      // 変わるのはこれからの発言だけ。過去の発言は、その時の名前のまま残す
+      const name = m.name.trim().slice(0, MAX_NAME);
+      if (!name) return;
+      this.sql.exec("UPDATE sessions SET name = ? WHERE hash = ?", name, s.hash);
+      ws.serializeAttachment({ ...s, name } satisfies Session);
     } else if (m.t === "sync" && Number.isSafeInteger(m.after)) {
       // 切れていた間の分
       const rows = this.sql.exec<Row>("SELECT * FROM messages WHERE id > ? ORDER BY id LIMIT ?", m.after as number, SYNC_MAX).toArray();

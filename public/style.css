@@ -35,6 +35,7 @@ label input { color: var(--text); font-size: 1rem; }
 #chat > * { min-width: 0; }
 header { display: flex; align-items: center; gap: .75rem; padding: .6rem 1rem; border-bottom: 1px solid var(--line); }
 header h1 { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#rename { max-width: 9rem; overflow: hidden; text-overflow: ellipsis; }
 #log { overflow-y: auto; padding: 1rem; overflow-wrap: anywhere; }
 #older { display: block; margin: 0 auto 1rem; }
 .day { text-align: center; color: var(--sub); font-size: .8rem; margin: 1rem 0 .5rem; }

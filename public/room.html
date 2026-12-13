@@ -12,8 +12,8 @@
 <body>
 <main id="gate" class="gate">
   <form id="join" autocomplete="off">
-    <label>名前<input name="name" maxlength="20" placeholder="名無し"></label>
-    <label>PIN<input name="pin" class="pin" type="text" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required autocomplete="off" autofocus></label>
+    <label>名前<input name="name" maxlength="20" required></label>
+    <label>PIN<input name="pin" class="pin" type="text" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required autocomplete="off"></label>
     <button class="primary">入室</button>
     <p class="error" role="alert"></p>
   </form>
@@ -21,6 +21,7 @@
 <main id="chat" hidden>
   <header>
     <h1></h1>
+    <button id="rename" type="button" title="名前を変更"></button>
     <button id="notify" type="button" aria-pressed="false">通知 オフ</button>
   </header>
   <div id="log" role="log" tabindex="0" aria-label="発言">

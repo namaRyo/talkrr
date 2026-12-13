@@ -1,5 +1,5 @@
 import { type Env, clientKey, randomId } from "./util";
-import { MAX_IMAGE, isCid } from "./room";
+import { MAX_IMAGE, MAX_NAME, isCid } from "./room";
 export { Room } from "./room";
 export { Registry } from "./registry";
 
@@ -122,7 +122,7 @@ async function room(request: Request, env: Env, url: URL, who: string, id: strin
   if (action === "join" && method === "POST" && !imageId) {
     const b = await body(request);
     if (!isPin(b.pin) || !isCid(b.device)) return json({ error: "bad" }, 400);
-    const r = await stub.join(b.pin, str(b.name, 20) || "名無し", b.device, who);
+    const r = await stub.join(b.pin, str(b.name, MAX_NAME) || "名無し", b.device, who);
     return "token" in r ? json(r) : json(r, { bad: 401, wait: 429, locked: 429, gone: 404 }[r.error]);
   }
   if (action === "leave" && method === "POST" && !imageId) {
