@@ -60,7 +60,7 @@ header h1 { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: now
 .quote strong { display: block; color: var(--text); }
 .quote span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .quote img { width: 2.75rem; height: 2.75rem; object-fit: cover; border-radius: 4px; flex: none; }
-.bubble.photo-reply { display: grid; }
+.bubble.photo-reply { display: grid; grid-template-columns: minmax(0, 1fr); }
 .photo-reply .photo { max-width: 100%; }
 #replying { display: flex; align-items: center; gap: .75rem; margin-bottom: .5rem; }
 #reply-preview { flex: 1; min-width: 0; }
