@@ -99,7 +99,7 @@ test("アプリとしてインストールするためのファイルを配る",
     const png = Buffer.from(await icon.arrayBuffer());
     assert.equal(`${png.readUInt32BE(16)}x${png.readUInt32BE(20)}`, sizes);
   }
-  assert.equal((await fetch(`${B}/icon-180.png`)).status, 200);
+  for (const f of ["icon-180", "badge-96"]) assert.equal((await fetch(`${B}/${f}.png`)).status, 200);
 });
 
 test("PIN を 3 回続けて間違えると 30 秒止まり、過ぎると入れる", async () => {
