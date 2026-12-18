@@ -53,6 +53,22 @@
     </form>
   </footer>
 </main>
+<main id="ai" hidden>
+  <header>
+    <h1>AI</h1>
+    <button id="ai-exit" type="button">退室</button>
+  </header>
+  <div id="ai-log" role="log" tabindex="0" aria-label="AI との会話">
+    <div id="ai-list"></div>
+  </div>
+  <footer>
+    <p id="ai-status" role="status" hidden></p>
+    <form id="ai-compose">
+      <textarea id="ai-text" rows="1" maxlength="4000" aria-label="AI へのメッセージ" placeholder="メッセージ"></textarea>
+      <button class="primary">送信</button>
+    </form>
+  </footer>
+</main>
 <dialog id="settings" aria-labelledby="settings-title">
   <h1 id="settings-title">設定</h1>
   <label>名前<input id="rename" maxlength="20" autocomplete="off"></label>

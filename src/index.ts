@@ -42,7 +42,7 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
     const origin = request.headers.get("Origin");
     if (origin && origin !== url.origin) return json({ error: "origin" }, 403);
     if (path.startsWith("/api/admin/")) return admin(request, env, url, who);
-    const m = path.match(/^\/api\/r\/([\w-]{22})\/(join|leave|ws|image|push)(?:\/([\w-]{22}))?$/);
+    const m = path.match(/^\/api\/r\/([\w-]{22})\/(join|leave|ws|image|push|ai)(?:\/([\w-]{22}))?$/);
     if (m) return room(request, env, url, who, m[1], m[2], m[3]);
     return json({ error: "not_found" }, 404);
   }
@@ -66,6 +66,7 @@ async function body(request: Request): Promise<Record<string, unknown>> {
   } catch { return {}; }
 }
 const isPin = (v: unknown): v is string => typeof v === "string" && /^\d{4}$/.test(v);
+const isChatPin = (v: unknown): v is string => isPin(v) && v !== "0000";
 const isCheck = (v: unknown): v is string => typeof v === "string" && /^[\w-]{43}$/.test(v);
 const str = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
 
@@ -95,6 +96,7 @@ async function admin(request: Request, env: Env, url: URL, who: string): Promise
     const b = await body(request);
     const name = str(b.name, 50) || "チャット";
     if (!isPin(b.pin)) return json({ error: "pin" }, 400);
+    if (!isChatPin(b.pin)) return json({ error: "ai_pin" }, 400);
     if (!isCheck(b.check)) return json({ error: "key" }, 400);
     const id = randomId();
     await env.ROOM.get(env.ROOM.idFromName(id)).create(name, b.pin, b.check);
@@ -111,6 +113,7 @@ async function admin(request: Request, env: Env, url: URL, who: string): Promise
     if (method === "PATCH") {
       const pin = (await body(request)).pin;
       if (!isPin(pin)) return json({ error: "pin" }, 400);
+      if (!isChatPin(pin)) return json({ error: "ai_pin" }, 400);
       return (await stub.changePin(pin)) ? json({ ok: true }) : json({ error: "not_found" }, 404);
     }
     if (method === "DELETE") {
@@ -145,6 +148,11 @@ async function room(request: Request, env: Env, url: URL, who: string, id: strin
     const endpoint = str((await body(request)).endpoint, 1001);
     const r = await (method === "POST" ? stub.subscribe(token, endpoint) : stub.unsubscribe(token, endpoint));
     return r === "ok" ? json({ ok: true }) : json({ error: r }, { auth: 401, endpoint: 400, full: 409 }[r]);
+  }
+  if (action === "ai" && method === "POST" && !imageId) {
+    const r = await stub.askAI(token, (await body(request)).messages);
+    if ("text" in r) return json(r);
+    return json(r, { auth: 401, bad: 400, limit: 429, failed: 502 }[r.error]);
   }
   if (action === "image" && method === "POST" && !imageId) {
     const cid = url.searchParams.get("cid");

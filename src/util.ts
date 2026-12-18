@@ -2,7 +2,10 @@ export interface Env {
   ASSETS: Fetcher;
   ROOM: DurableObjectNamespace<import("./room").Room>;
   REGISTRY: DurableObjectNamespace<import("./registry").Registry>;
+  AI: Ai;
   ADMIN_PASSWORD?: string;
+  /** テストの時だけ、Workers AI の代わりに使うサーバー */
+  AI_TEST_ORIGIN?: string;
   /** テストの時だけ、通知の宛先として認めるサーバー */
   PUSH_TEST_ORIGIN?: string;
 }

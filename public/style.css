@@ -37,11 +37,11 @@ label input { color: var(--text); font-size: 1rem; }
 .rooms a { border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 8px; padding: .8rem 1rem; text-decoration: none; overflow-wrap: anywhere; }
 
 /* チャット */
-#chat { height: 100dvh; display: grid; grid-template-rows: auto 1fr auto; max-width: 50rem; margin: 0 auto; }
-#chat > * { min-width: 0; }
+#chat, #ai { height: 100dvh; display: grid; grid-template-rows: auto 1fr auto; max-width: 50rem; margin: 0 auto; }
+#chat > *, #ai > * { min-width: 0; }
 header { display: flex; align-items: center; gap: .75rem; padding: .6rem 1rem; border-bottom: 1px solid var(--line); }
 header h1 { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#log { overflow-y: auto; padding: 1rem; overflow-wrap: anywhere; }
+#log, #ai-log { overflow-y: auto; padding: 1rem; overflow-wrap: anywhere; }
 #older { display: block; margin: 0 auto 1rem; }
 .day { text-align: center; color: var(--sub); font-size: .8rem; margin: 1rem 0 .5rem; }
 .msg { display: flex; flex-direction: column; align-items: flex-start; margin-bottom: .6rem; }
@@ -74,9 +74,9 @@ header h1 { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: now
 .photo { display: block; padding: 0; overflow: hidden; max-width: 85%; border-radius: 12px; background: var(--line); }
 .photo img { display: block; width: 100%; height: 100%; object-fit: contain; }
 footer { border-top: 1px solid var(--line); padding: .6rem 1rem calc(.6rem + env(safe-area-inset-bottom)); }
-#compose { display: flex; gap: .5rem; align-items: flex-end; }
-#text { flex: 1; resize: none; max-height: 9rem; line-height: 1.5; }
-#status { font-size: .85rem; color: var(--sub); margin: 0 0 .4rem; }
+#compose, #ai-compose { display: flex; gap: .5rem; align-items: flex-end; }
+#text, #ai-text { flex: 1; resize: none; max-height: 9rem; line-height: 1.5; }
+#status, #ai-status { font-size: .85rem; color: var(--sub); margin: 0 0 .4rem; }
 #chat.drop { outline: 3px dashed var(--accent); outline-offset: -6px; }
 #viewer { border: 0; padding: 0; background: transparent; max-width: 100vw; max-height: 100dvh; width: 100vw; height: 100dvh; }
 #viewer::backdrop { background: rgb(0 0 0 / .85); }
