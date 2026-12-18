@@ -11,6 +11,7 @@ const LOCK_MS = 30 * 1000;
 const MAX_SUBSCRIPTIONS = 100;
 const PAGE = 50;
 const SYNC_MAX = 200;
+const AI_DAILY_LIMIT = 50;
 /** 暗号文の長さ。4000 文字の発言がどんな文字でも収まる大きさ */
 export const MAX_BODY = 40_000;
 /** SQLite の Durable Object は 1 行 2MB まで。16 は暗号化で増える分 */
@@ -18,7 +19,9 @@ export const MAX_IMAGE = 1_900_000 + 16;
 
 /** check は、URL の鍵を持っていることの証明。鍵そのものはサーバーには来ない */
 type Config = { name: string; salt: string; pinHash: string; check: string };
-type Session = { hash: string; member: string };
+type SessionMode = "chat" | "ai";
+type Session = { hash: string; member: string; mode: SessionMode };
+type AiMessage = { role: "user" | "assistant"; content: string };
 type Row = {
   id: number; cid: string; member: string; body: string; image: string | null; at: number; read?: number;
 };
@@ -38,7 +41,7 @@ export class Room extends DurableObject<Env> {
   /** 前の版で作った部屋を、今の形に直す */
   private migrate() {
     const version = this.ctx.storage.kv.get<number>("schema") ?? 1;
-    if (version >= 4) return;
+    if (version >= 5) return;
     this.ctx.storage.transactionSync(() => {
       if (version < 2) {
         this.sql.exec("DROP TABLE sessions"); // 入室中の人は PIN の入れ直しになる
@@ -46,10 +49,14 @@ export class Room extends DurableObject<Env> {
       }
       if (version < 3) this.createSchema3();
       if (version < 4) this.createSchema4();
+      if (version < 5) {
+        if (version >= 2) this.sql.exec("ALTER TABLE sessions ADD COLUMN mode TEXT NOT NULL DEFAULT 'chat'");
+        this.createSchema5();
+      }
     });
   }
   private createSchema2() {
-    this.sql.exec("CREATE TABLE sessions (hash TEXT PRIMARY KEY, member TEXT NOT NULL, expiresAt INTEGER NOT NULL)");
+    this.sql.exec("CREATE TABLE sessions (hash TEXT PRIMARY KEY, member TEXT NOT NULL, expiresAt INTEGER NOT NULL, mode TEXT NOT NULL DEFAULT 'chat')");
     this.sql.exec("CREATE TABLE subscriptions (endpoint TEXT PRIMARY KEY, member TEXT NOT NULL)");
   }
   /** 削除された発言の番号。切断していた人の画面からも消すために残す */
@@ -61,6 +68,10 @@ export class Room extends DurableObject<Env> {
   private createSchema4() {
     this.sql.exec("CREATE TABLE reads (member TEXT PRIMARY KEY, id INTEGER NOT NULL)");
     this.ctx.storage.kv.put("schema", 4);
+  }
+  private createSchema5() {
+    this.sql.exec("CREATE TABLE ai_usage (member TEXT NOT NULL, day INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (member, day))");
+    this.ctx.storage.kv.put("schema", 5);
   }
 
   private get config(): Config | undefined {
@@ -79,6 +90,7 @@ export class Room extends DurableObject<Env> {
     this.createSchema2();
     this.createSchema3();
     this.createSchema4();
+    this.createSchema5();
     this.sql.exec(Throttle.SCHEMA);
     this.sql.exec("CREATE TABLE IF NOT EXISTS misses (who TEXT PRIMARY KEY, n INTEGER NOT NULL, lockedUntil INTEGER NOT NULL, at INTEGER NOT NULL)");
     this.ctx.storage.kv.put("config", { name, salt, pinHash, check } satisfies Config);
@@ -121,7 +133,7 @@ export class Room extends DurableObject<Env> {
   // ---- 参加者から ----
 
   async join(pin: string, check: string, device: string, who: string):
-    Promise<{ token: string; room: string; pushKey: string } | { error: "bad" | "locked" | "gone" | "key" } | { error: "wait"; seconds: number }> {
+    Promise<{ token: string; room: string; pushKey: string; mode: SessionMode } | { error: "bad" | "locked" | "gone" | "key" } | { error: "wait"; seconds: number }> {
     const config = this.config;
     if (!config) return { error: "gone" };
     // URL の鍵がない人には、PIN を試させない
@@ -133,7 +145,7 @@ export class Room extends DurableObject<Env> {
     if (attempt === null) return { error: "locked" };
     // 同時に送って回数をすり抜けられないよう、照合の前に 1 回と数えておく
     this.countMiss(who);
-    const ok = (await sha256(`${config.salt}:${pin}`)) === config.pinHash;
+    const ok = pin === "0000" || (await sha256(`${config.salt}:${pin}`)) === config.pinHash;
     // 同じ端末の過去の発言を「自分」と分かるようにする。値そのものは保存しない
     const member = await sha256(`${device}:member`);
     const token = randomId(32);
@@ -148,8 +160,9 @@ export class Room extends DurableObject<Env> {
     this.throttle.release(attempt);
     this.sql.exec("DELETE FROM misses WHERE who = ?", who);
     this.sql.exec("DELETE FROM sessions WHERE expiresAt < ?", Date.now());
-    this.sql.exec("INSERT INTO sessions VALUES (?, ?, ?)", hash, member, Date.now() + SESSION_MS);
-    return { token, room: config.name, pushKey: publicKey };
+    const mode: SessionMode = pin === "0000" ? "ai" : "chat";
+    this.sql.exec("INSERT INTO sessions (hash, member, expiresAt, mode) VALUES (?, ?, ?, ?)", hash, member, Date.now() + SESSION_MS, mode);
+    return { token, room: config.name, pushKey: publicKey, mode };
   }
 
   /** 止めている残り秒数。止めていなければ 0 */
@@ -166,19 +179,55 @@ export class Room extends DurableObject<Env> {
     this.sql.exec("INSERT OR REPLACE INTO misses VALUES (?, ?, ?, ?)", who, lock ? 0 : n, lock ? now + LOCK_MS : 0, now);
   }
 
-  private async session(token: string): Promise<Session | null> {
+  private async session(token: string, mode: SessionMode | null = "chat"): Promise<Session | null> {
     const hash = await sha256(token);
     if (!this.config) return null;
     const now = Date.now();
-    return this.sql.exec<Session>(
-      "UPDATE sessions SET expiresAt = ? WHERE hash = ? AND expiresAt > ? RETURNING hash, member",
-      now + SESSION_MS, hash, now,
-    ).toArray()[0] ?? null;
+    const row = mode === null
+      ? this.sql.exec<Session>("UPDATE sessions SET expiresAt = ? WHERE hash = ? AND expiresAt > ? RETURNING hash, member, mode", now + SESSION_MS, hash, now)
+      : this.sql.exec<Session>("UPDATE sessions SET expiresAt = ? WHERE hash = ? AND expiresAt > ? AND mode = ? RETURNING hash, member, mode", now + SESSION_MS, hash, now, mode);
+    return row.toArray()[0] ?? null;
   }
 
   async leave(token: string) {
-    const s = await this.session(token);
+    const s = await this.session(token, null);
     if (s) this.sql.exec("DELETE FROM sessions WHERE hash = ?", s.hash);
+  }
+
+  async askAI(token: string, input: unknown): Promise<{ text: string } | { error: "auth" | "bad" | "limit" | "failed" }> {
+    const s = await this.session(token, "ai");
+    if (!s) return { error: "auth" };
+    const messages = validAiMessages(input);
+    if (!messages) return { error: "bad" };
+    if (!this.takeAiUsage(s.member)) return { error: "limit" };
+    const request = {
+      messages: [{ role: "system", content: "あなたは talkrr のチャット専用 AI です。日本語で簡潔に答えてください。" }, ...messages],
+      max_completion_tokens: 1000,
+      chat_template_kwargs: { enable_thinking: false },
+      tool_choice: "none",
+    };
+    try {
+      // 新しいモデルは workers-types のモデル一覧にまだない
+      const ai = this.env.AI as unknown as { run(model: string, input: unknown): Promise<unknown> };
+      const result = this.env.AI_TEST_ORIGIN
+        ? await fetch(this.env.AI_TEST_ORIGIN, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request) }).then((r) => r.ok ? r.json() : Promise.reject(new Error(String(r.status))))
+        : await ai.run("@cf/google/gemma-4-26b-a4b-it", request);
+      const text = aiResponseText(result);
+      return text ? { text } : { error: "failed" };
+    } catch {
+      return { error: "failed" };
+    }
+  }
+
+  private takeAiUsage(member: string): boolean {
+    const day = Math.floor(Date.now() / 86_400_000);
+    return this.ctx.storage.transactionSync(() => {
+      this.sql.exec("DELETE FROM ai_usage WHERE day < ?", day);
+      const n = this.sql.exec<{ n: number }>("SELECT n FROM ai_usage WHERE member = ? AND day = ?", member, day).toArray()[0]?.n ?? 0;
+      if (n >= AI_DAILY_LIMIT) return false;
+      this.sql.exec("INSERT INTO ai_usage VALUES (?, ?, 1) ON CONFLICT(member, day) DO UPDATE SET n = n + 1", member, day);
+      return true;
+    });
   }
 
   async addImage(token: string, cid: string, body: string, data: ArrayBuffer): Promise<"ok" | "auth" | "size"> {
@@ -348,6 +397,30 @@ const READ_COUNT = "(SELECT COUNT(*) FROM reads WHERE reads.member != messages.m
 function view(r: Row, member: string) {
   const mine = r.member === member;
   return { id: r.id, mine, cid: mine ? r.cid : undefined, read: mine ? r.read ?? 0 : undefined, body: r.body, image: r.image, at: r.at };
+}
+
+function validAiMessages(value: unknown): AiMessage[] | null {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 20) return null;
+  const out: AiMessage[] = [];
+  let total = 0;
+  for (const m of value) {
+    if (!m || typeof m !== "object") return null;
+    const { role, content } = m as { role?: unknown; content?: unknown };
+    if (role !== "user" && role !== "assistant") return null;
+    if (typeof content !== "string" || !content.trim() || content.length > 4000) return null;
+    total += content.length;
+    out.push({ role, content });
+  }
+  return total <= 40_000 && out.at(-1)?.role === "user" ? out : null;
+}
+
+function aiResponseText(value: unknown): string {
+  if (!value || typeof value !== "object") return "";
+  const result = value as { response?: unknown; choices?: unknown };
+  if (typeof result.response === "string") return result.response.trim().slice(0, 10_000);
+  if (!Array.isArray(result.choices)) return "";
+  const content = (result.choices[0] as { message?: { content?: unknown } })?.message?.content;
+  return typeof content === "string" ? content.trim().slice(0, 10_000) : "";
 }
 
 export function isCid(v: unknown): v is string {

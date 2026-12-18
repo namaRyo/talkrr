@@ -12,9 +12,16 @@ const PORT = 8799, B = `http://127.0.0.1:${PORT}`, PASSWORD = "test-password";
 const dir = mkdtempSync(joinPath(tmpdir(), "talkrr-"));
 let server, cookie;
 const pushed = [];
+const aiRequests = [];
 const pushServer = createServer((req, res) => {
   let body = "";
   req.on("data", (d) => (body += d)).on("end", () => {
+    if (req.url === "/ai") {
+      aiRequests.push(JSON.parse(body));
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ choices: [{ message: { content: "AI の回答" } }] }));
+      return;
+    }
     pushed.push({ url: req.url, method: req.method, headers: req.headers, body });
     res.writeHead(req.url === "/gone" ? 410 : 201).end();
   });
@@ -23,7 +30,7 @@ const pushServer = createServer((req, res) => {
 before(async () => {
   await new Promise((r) => pushServer.listen(0, "127.0.0.1", r));
   server = spawn(process.execPath, ["node_modules/wrangler/bin/wrangler.js", "dev", "--port", PORT, "--ip", "127.0.0.1",
-    "--persist-to", dir, "--var", `ADMIN_PASSWORD:${PASSWORD}`, "--var", `PUSH_TEST_ORIGIN:http://127.0.0.1:${pushServer.address().port}`], { stdio: "pipe" });
+    "--persist-to", dir, "--var", `ADMIN_PASSWORD:${PASSWORD}`, "--var", `AI_TEST_ORIGIN:http://127.0.0.1:${pushServer.address().port}/ai`, "--var", `PUSH_TEST_ORIGIN:http://127.0.0.1:${pushServer.address().port}`], { stdio: "pipe" });
   let out = "";
   server.stdout.on("data", (d) => (out += d)); server.stderr.on("data", (d) => (out += d));
   for (let i = 0; ; i++) {
@@ -75,6 +82,7 @@ test("URL は毎回違う 22 文字で、PIN は 4 桁だけ", async () => {
   assert.match(a, /^[\w-]{22}$/);
   assert.notEqual(a, b);
   for (const pin of ["123", "12345", "abcd", 1234]) assert.equal((await admin("rooms", { name: "x", pin })).status, 400);
+  assert.equal((await admin("rooms", { name: "x", pin: "0000", check: K.check })).status, 400);
 });
 
 test("ページに検索よけと参照元を送らない指定が付く", async () => {
@@ -105,7 +113,7 @@ test("アプリとしてインストールするためのファイルを配る",
 test("PIN を 3 回続けて間違えると 30 秒止まり、過ぎると入れる", async () => {
   const id = await newRoom("1234");
   assert.equal((await enter("A".repeat(22), "1234")).status, 404);
-  const miss = async () => (await (await enter(id, "0000")).json()).error;
+  const miss = async () => (await (await enter(id, "9999")).json()).error;
   // 途中で成功すると、回数は数え直し
   assert.deepEqual([await miss(), await miss()], ["bad", "bad"]);
   assert.equal((await enter(id, "1234")).status, 200);
@@ -120,7 +128,7 @@ test("PIN を 3 回続けて間違えると 30 秒止まり、過ぎると入れ
 
 test("同時に送っても 3 回までしか試せない。PIN の変更で解除される", async () => {
   const id = await newRoom("1234");
-  const errors = await Promise.all(Array.from({ length: 10 }, async () => (await enter(id, "0000")).json()));
+  const errors = await Promise.all(Array.from({ length: 10 }, async () => (await enter(id, "9999")).json()));
   assert.ok(errors.every((e) => e.error === "wait" || e.error === "bad"));
   assert.equal((await enter(id, "1234")).status, 429);
   assert.equal((await admin(`rooms/${id}`, { pin: "5678" }, "PATCH")).status, 200);
@@ -150,6 +158,32 @@ test("発言が全員に届き、送り直しても 1 件のまま", async () =>
   b.send({ t: "sync", after: ma.m.id });
   assert.equal((await b.next()).list.length, 0);
   a.close(); b.close();
+});
+
+test("PIN 0000 は AI 専用で、通常の発言や接続には使えない", async () => {
+  const id = await newRoom();
+  const chat = await (await enter(id, "1234")).json();
+  assert.equal(chat.mode, "chat");
+  const joined = await (await enter(id, "0000")).json();
+  assert.equal(joined.mode, "ai");
+  const ask = (messages, token = joined.token) => post(`/api/r/${id}/ai`, { messages }, { Authorization: `Bearer ${token}` });
+  assert.equal((await ask([{ role: "user", content: "x" }], chat.token)).status, 401);
+  assert.equal((await ask([{ role: "user", content: "x" }], "bad")).status, 401);
+  for (const messages of [[], [{ role: "system", content: "x" }], [{ role: "user", content: "" }], [{ role: "user", content: "x" }, { role: "assistant", content: "y" }]]) {
+    assert.equal((await ask(messages)).status, 400);
+  }
+  assert.equal((await admin(`rooms/${id}`, { pin: "0000" }, "PATCH")).status, 400);
+  const first = await ask([{ role: "user", content: "こんにちは" }]);
+  assert.deepEqual([first.status, (await first.json()).text], [200, "AI の回答"]);
+  for (let i = 1; i < 50; i++) assert.equal((await ask([{ role: "user", content: "こんにちは" }])).status, 200);
+  assert.equal((await ask([{ role: "user", content: "回数超過" }])).status, 429);
+  assert.equal(aiRequests.length, 50);
+  assert.equal(aiRequests[0].messages[0].role, "system");
+  assert.equal(aiRequests[0].messages[1].content, "こんにちは");
+  assert.equal(aiRequests[0].tool_choice, "none");
+  assert.equal(await open(id, joined.token).closed, 4401);
+  await post(`/api/r/${id}/leave`, {}, { Authorization: `Bearer ${joined.token}` });
+  assert.equal((await ask([{ role: "user", content: "x" }])).status, 401);
 });
 
 test("既読数は読んだ端末ごとに増え、本人の発言にだけ付く", async () => {

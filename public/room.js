@@ -15,6 +15,7 @@ const store = {
 // PIN と入室の鍵はメモリだけに置く。開き直すと消えるので、毎回 PIN が要る
 let token = null;
 let joined = false; // 発言を表示している間だけ true
+let aiMode = false;
 let pushKey = ""; // 通知の登録に使う、この部屋の公開鍵
 let draft = "";
 let ws = null;
@@ -37,7 +38,7 @@ let jumpTo = null;
 // 鍵は URL の # の後ろにある。ブラウザはこの部分をサーバーに送らない
 // 一度入室すると部屋ごとに保存し、次からは # がなくても開ける（管理画面と同じ場所なので、そちらでも URL を出せる）
 const ROOM_ID = location.pathname.split("/")[2];
-const KEY_KEY = `key:${ROOM_ID}`, ROOM_KEY = `room:${ROOM_ID}`;
+const KEY_KEY = `key:${ROOM_ID}`, ROOM_KEY = `room:${ROOM_ID}`, AI_KEY = `ai:${ROOM_ID}`;
 const keyText = keyFromHash(location.hash) ?? keyFromHash(store.get(KEY_KEY) ?? "");
 const keyReady = keyText ? openKey(keyText) : null;
 addEventListener("hashchange", () => location.reload());
@@ -101,6 +102,77 @@ $("#install-button").addEventListener("click", () => install().catch(console.err
 // iPhone では今の URL がそのままアプリの入口になる。保存した鍵で開いた時も、URL に鍵を戻しておく
 if (ios && keyText && !keyFromHash(location.hash)) window.history.replaceState(null, "", `#${keyText}`);
 
+// ---- AI（PIN 0000）----
+
+let aiMessages = [];
+try {
+  const saved = JSON.parse(store.get(AI_KEY) ?? "[]");
+  if (Array.isArray(saved)) aiMessages = saved.filter((m) => m && ["user", "assistant"].includes(m.role) && typeof m.content === "string").slice(-20);
+} catch { /* 保存が壊れていても新しく始める */ }
+let aiBusy = false;
+
+function showAIHistory() {
+  $("#ai-list").replaceChildren(...aiMessages.map((m) => {
+    const el = node("div", `msg${m.role === "user" ? " mine" : ""}`);
+    el.append(node("div", "bubble", m.content));
+    return el;
+  }));
+  const log = $("#ai-log");
+  log.scrollTop = log.scrollHeight;
+}
+function saveAI() {
+  aiMessages = aiMessages.slice(-20);
+  store.set(AI_KEY, JSON.stringify(aiMessages));
+  showAIHistory();
+}
+function aiStatus(text) {
+  $("#ai-status").textContent = text;
+  $("#ai-status").hidden = !text;
+}
+function enterAI() {
+  aiMode = true;
+  $("#ai").hidden = false;
+  document.title = "AI - talkrr";
+  showAIHistory();
+  $("#ai-text").focus();
+}
+$("#ai-exit").addEventListener("click", () => { leave(); kick(""); });
+$("#ai-compose").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const input = $("#ai-text");
+  const value = input.value.trim();
+  if (!value || aiBusy || !aiMode) return;
+  const user = { role: "user", content: value };
+  aiMessages.push(user);
+  saveAI();
+  input.value = "";
+  aiBusy = true;
+  $("#ai-compose button").disabled = true;
+  aiStatus("AI が考えています…");
+  try {
+    const res = await fetch(`${base}/ai`, {
+      method: "POST", headers: { ...auth(), "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: aiMessages }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      if (res.status === 401) gate();
+      throw new Error(data.error === "limit" ? "今日の AI 利用回数に達しました。また明日試してください。" : "AI と通信できませんでした。もう一度試してください。");
+    }
+    if (typeof data.text !== "string" || !data.text) throw new Error("AI から回答がありませんでした。もう一度試してください。");
+    aiMessages.push({ role: "assistant", content: data.text });
+    saveAI();
+    aiStatus("");
+  } catch (error) {
+    if (aiMessages.at(-1) === user) { aiMessages.pop(); saveAI(); }
+    if (aiMode) { input.value = value; aiStatus(error.message); }
+  } finally {
+    aiBusy = false;
+    $("#ai-compose button").disabled = false;
+    if (aiMode) input.focus();
+  }
+});
+
 // ---- PIN ----
 
 const pinInput = $("#pin");
@@ -136,9 +208,13 @@ $("#join").addEventListener("submit", async (e) => {
       store.set(ROOM_KEY, data.room);
       $("#chat h1").textContent = data.room;
       $("#gate").hidden = true;
-      const name = myName || store.get(NAME_KEY);
-      if (name) enter(name);
-      else { $("#naming").hidden = false; $("#naming input").focus(); }
+      if (data.mode === "ai") {
+        enterAI();
+      } else {
+        const name = myName || store.get(NAME_KEY);
+        if (name) enter(name);
+        else { $("#naming").hidden = false; $("#naming input").focus(); }
+      }
     } else if (data.error === "wait") {
       hold(data.seconds);
     } else {
@@ -204,7 +280,7 @@ function hold(seconds) {
 
 /** 削除された部屋の鍵と名前を、ブラウザから消す */
 function forget() {
-  for (const k of [KEY_KEY, ROOM_KEY, NAME_KEY, LOCK_KEY, NOTIFY_KEY]) store.remove(k);
+  for (const k of [KEY_KEY, ROOM_KEY, NAME_KEY, LOCK_KEY, NOTIFY_KEY, AI_KEY]) store.remove(k);
   registration().then((r) => r && Promise.all([r.unregister(), removeRoomName()])).catch(() => {});
 }
 
@@ -217,7 +293,7 @@ function disconnect() {
 
 /** 入室の画面に戻す。表示中の発言は消す。書きかけと送信中のものは、PIN を入れた後に続きから使えるよう残す */
 function gate(message = "") {
-  token = null; joined = false; epoch++; lastId = 0; readId = 0; oldestId = null; unread = 0; retry = 0;
+  token = null; joined = false; aiMode = false; epoch++; lastId = 0; readId = 0; oldestId = null; unread = 0; retry = 0;
   if (!$("#chat").hidden) draft = $("#text").value;
   seen.clear(); known.clear(); gone.clear(); setReply(null); jumpTo = null; title();
   for (const url of images.values()) url.then(URL.revokeObjectURL, () => {});
@@ -227,6 +303,8 @@ function gate(message = "") {
   $("#text").value = ""; status("");
   $("#chat h1").textContent = "";
   $("#chat").hidden = $("#naming").hidden = true; $("#gate").hidden = false;
+  $("#ai").hidden = true;
+  aiStatus("");
   gateError.textContent = message;
   pinInput.focus();
 }
