@@ -19,6 +19,7 @@ let pushKey = ""; // 通知の登録に使う、この部屋の公開鍵
 let draft = "";
 let ws = null;
 let lastId = 0;
+let readId = 0;
 let oldestId = null;
 let retry = 0;
 let retryTimer = 0;
@@ -216,7 +217,7 @@ function disconnect() {
 
 /** 入室の画面に戻す。表示中の発言は消す。書きかけと送信中のものは、PIN を入れた後に続きから使えるよう残す */
 function gate(message = "") {
-  token = null; joined = false; epoch++; lastId = 0; oldestId = null; unread = 0; retry = 0;
+  token = null; joined = false; epoch++; lastId = 0; readId = 0; oldestId = null; unread = 0; retry = 0;
   if (!$("#chat").hidden) draft = $("#text").value;
   seen.clear(); known.clear(); gone.clear(); setReply(null); jumpTo = null; title();
   for (const url of images.values()) url.then(URL.revokeObjectURL, () => {});
@@ -282,7 +283,7 @@ function connect() {
   }
   socket.onclose = (e) => drop(e.code);
   socket.onopen = () => {
-    retry = 0;
+    retry = 0; readId = 0;
     status(""); jumpTo = null;
     if (oldestId === null) send({ t: "history" });
     else send({ t: "sync", after: lastId });
@@ -293,6 +294,11 @@ function connect() {
     if (e.data === "pong" || ws !== socket) return;
     const d = JSON.parse(e.data);
     if (d.t === "bye") return drop(d.code);
+    if (d.t === "read") {
+      const started = epoch;
+      inbox = inbox.then(() => { if (started === epoch) updateReads(d.from, d.to); }).catch(console.error);
+      return;
+    }
     if (d.t === "sync" && d.more) send({ t: "sync", after: d.list.at(-1).id });
     // 復号には時間がかかるので、届いた順に 1 つずつ処理する
     const started = epoch;
@@ -326,6 +332,10 @@ function send(o) {
   if (ws?.readyState !== 1) return false;
   ws.send(JSON.stringify(o));
   return true;
+}
+function sendRead() {
+  if (!joined || !looking() || lastId <= readId) return;
+  if (send({ t: "read", id: lastId })) readId = lastId;
 }
 function reconnectNow() { if (joined && !ws) { retry = 0; connect(); } }
 addEventListener("online", reconnectNow);
@@ -444,6 +454,7 @@ function history(list, more) {
   if (first) toBottom();
   else log.scrollTop = top + log.scrollHeight - height;
   if (jumpTo !== null) jump(jumpTo);
+  sendRead();
 }
 $("#older").addEventListener("click", (e) => {
   if (send({ t: "history", before: oldestId })) e.target.disabled = true;
@@ -475,6 +486,7 @@ function receive(list) {
   days();
   if (stick || mine) toBottom();
   if (others && !looking()) { unread += others; title(); }
+  sendRead();
 }
 
 /** 送信中の仮表示を消す */
@@ -504,6 +516,21 @@ function bubble(text, reply) {
 
 const dayText = (at) => new Date(at).toLocaleDateString("ja-JP", { year: "numeric", month: "long", day: "numeric", weekday: "short" });
 
+function meta(m) {
+  const time = new Date(m.at).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" });
+  if (!m.mine) return `${m.name}　${time}`;
+  return `${m.read ? `既読 ${m.read}　` : ""}${time}`;
+}
+
+function updateReads(from, to) {
+  for (const [id, m] of known) {
+    if (!m.mine || id <= from || id > to) continue;
+    m.read = (m.read ?? 0) + 1;
+    const metaEl = document.querySelector(`.msg[data-id="${id}"] .sub`);
+    if (metaEl) metaEl.textContent = meta(m);
+  }
+}
+
 function render(m) {
   const el = node("div", `msg${m.mine ? " mine" : ""}`);
   el.dataset.id = m.id;
@@ -527,8 +554,7 @@ function render(m) {
   });
   if (!m.broken) act("返信", () => { setReply(m); $("#text").focus(); });
   line.append(acts);
-  const time = new Date(m.at).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" });
-  el.append(node("span", "sub", m.mine ? time : `${m.name}　${time}`), line);
+  el.append(node("span", "sub", meta(m)), line);
   return el;
 }
 
@@ -799,6 +825,7 @@ function title() { document.title = !token ? GATE_TITLE : unread ? `(${unread}) 
 function seenAll() {
   if (!looking()) return;
   if (unread) { unread = 0; title(); }
+  sendRead();
   closeNotices();
   reconnectNow();
 }

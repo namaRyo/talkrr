@@ -20,7 +20,7 @@ export const MAX_IMAGE = 1_900_000 + 16;
 type Config = { name: string; salt: string; pinHash: string; check: string };
 type Session = { hash: string; member: string };
 type Row = {
-  id: number; cid: string; member: string; body: string; image: string | null; at: number;
+  id: number; cid: string; member: string; body: string; image: string | null; at: number; read?: number;
 };
 
 /** チャット 1 つにつき 1 個。発言（body）と画像は暗号文で、ここでは中身を読めない。
@@ -38,13 +38,14 @@ export class Room extends DurableObject<Env> {
   /** 前の版で作った部屋を、今の形に直す */
   private migrate() {
     const version = this.ctx.storage.kv.get<number>("schema") ?? 1;
-    if (version >= 3) return;
+    if (version >= 4) return;
     this.ctx.storage.transactionSync(() => {
       if (version < 2) {
         this.sql.exec("DROP TABLE sessions"); // 入室中の人は PIN の入れ直しになる
         this.createSchema2();
       }
-      this.createSchema3();
+      if (version < 3) this.createSchema3();
+      if (version < 4) this.createSchema4();
     });
   }
   private createSchema2() {
@@ -55,6 +56,11 @@ export class Room extends DurableObject<Env> {
   private createSchema3() {
     this.sql.exec("CREATE TABLE deletions (id INTEGER PRIMARY KEY)");
     this.ctx.storage.kv.put("schema", 3);
+  }
+  /** 端末ごとに、どの発言まで読んだかを覚える */
+  private createSchema4() {
+    this.sql.exec("CREATE TABLE reads (member TEXT PRIMARY KEY, id INTEGER NOT NULL)");
+    this.ctx.storage.kv.put("schema", 4);
   }
 
   private get config(): Config | undefined {
@@ -72,6 +78,7 @@ export class Room extends DurableObject<Env> {
     this.sql.exec("CREATE TABLE IF NOT EXISTS images (id TEXT PRIMARY KEY, data BLOB NOT NULL)");
     this.createSchema2();
     this.createSchema3();
+    this.createSchema4();
     this.sql.exec(Throttle.SCHEMA);
     this.sql.exec("CREATE TABLE IF NOT EXISTS misses (who TEXT PRIMARY KEY, n INTEGER NOT NULL, lockedUntil INTEGER NOT NULL, at INTEGER NOT NULL)");
     this.ctx.storage.kv.put("config", { name, salt, pinHash, check } satisfies Config);
@@ -266,19 +273,30 @@ export class Room extends DurableObject<Env> {
       else this.broadcast(this.insert(s, m.cid, m.body, null));
     } else if (m.t === "del" && Number.isSafeInteger(m.id)) {
       this.remove(m.id as number, s.member);
+    } else if (m.t === "read" && Number.isSafeInteger(m.id)) {
+      this.markRead(s.member, m.id as number);
     } else if (m.t === "sync" && Number.isSafeInteger(m.after)) {
       // 切れていた間の分
-      const rows = this.sql.exec<Row>("SELECT * FROM messages WHERE id > ? ORDER BY id LIMIT ?", m.after as number, SYNC_MAX).toArray();
+      const rows = this.sql.exec<Row>(`SELECT *, ${READ_COUNT} AS read FROM messages WHERE id > ? ORDER BY id LIMIT ?`, m.after as number, SYNC_MAX).toArray();
       ws.send(JSON.stringify({ t: "sync", list: rows.map((r) => view(r, s.member)), more: rows.length === SYNC_MAX, gone: this.deletedIds() }));
     } else if (m.t === "history") {
       const before = Number.isSafeInteger(m.before) ? (m.before as number) : Number.MAX_SAFE_INTEGER;
-      const rows = this.sql.exec<Row>("SELECT * FROM messages WHERE id < ? ORDER BY id DESC LIMIT ?", before, PAGE + 1).toArray();
+      const rows = this.sql.exec<Row>(`SELECT *, ${READ_COUNT} AS read FROM messages WHERE id < ? ORDER BY id DESC LIMIT ?`, before, PAGE + 1).toArray();
       const more = rows.length > PAGE;
       const list = rows.slice(0, PAGE).reverse().map((r) => view(r, s.member));
       // 最初の 1 回だけ、これまでに削除された番号も渡す（引用の表示に使う）
       const gone = m.before === undefined ? this.deletedIds() : [];
       ws.send(JSON.stringify({ t: "history", list, more, gone }));
     }
+  }
+
+  private markRead(member: string, requested: number) {
+    // 未来の番号を送って、まだ届いていない発言まで読んだことにはできないようにする
+    const id = this.sql.exec<{ id: number | null }>("SELECT MAX(id) AS id FROM messages WHERE id <= ?", requested).one().id ?? 0;
+    const previous = this.sql.exec<{ id: number }>("SELECT id FROM reads WHERE member = ?", member).toArray()[0]?.id ?? 0;
+    if (id <= previous) return;
+    this.sql.exec("INSERT INTO reads VALUES (?, ?) ON CONFLICT(member) DO UPDATE SET id = excluded.id", member, id);
+    this.sendAll((s) => s.member === member ? undefined : { t: "read", from: previous, to: id });
   }
 
   private deletedIds(): number[] {
@@ -298,7 +316,7 @@ export class Room extends DurableObject<Env> {
   }
 
   private find(member: string, cid: string): Row | undefined {
-    return this.sql.exec<Row>("SELECT * FROM messages WHERE member = ? AND cid = ?", member, cid).toArray()[0];
+    return this.sql.exec<Row>(`SELECT *, ${READ_COUNT} AS read FROM messages WHERE member = ? AND cid = ?`, member, cid).toArray()[0];
   }
 
   private insert(s: Session, cid: string, body: string, image: string | null): Row {
@@ -317,15 +335,19 @@ export class Room extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) {
       const s = ws.deserializeAttachment() as Session | null;
       if (!s) continue;
-      try { ws.send(JSON.stringify(make(s))); } catch { /* 閉じかけの接続 */ }
+      const message = make(s);
+      if (message === undefined) continue;
+      try { ws.send(JSON.stringify(message)); } catch { /* 閉じかけの接続 */ }
     }
   }
 }
 
-/** 相手に渡すのは表示に要るものだけ。cid は本人の送信確認にだけ使う */
+const READ_COUNT = "(SELECT COUNT(*) FROM reads WHERE reads.member != messages.member AND reads.id >= messages.id)";
+
+/** 相手に渡すのは表示に要るものだけ。cid と既読数は本人の発言にだけ使う */
 function view(r: Row, member: string) {
   const mine = r.member === member;
-  return { id: r.id, mine, cid: mine ? r.cid : undefined, body: r.body, image: r.image, at: r.at };
+  return { id: r.id, mine, cid: mine ? r.cid : undefined, read: mine ? r.read ?? 0 : undefined, body: r.body, image: r.image, at: r.at };
 }
 
 export function isCid(v: unknown): v is string {

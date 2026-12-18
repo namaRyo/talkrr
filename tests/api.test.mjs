@@ -152,6 +152,28 @@ test("発言が全員に届き、送り直しても 1 件のまま", async () =>
   a.close(); b.close();
 });
 
+test("既読数は読んだ端末ごとに増え、本人の発言にだけ付く", async () => {
+  const id = await newRoom();
+  const a = open(id, await tokenOf(id, "1234", "A")), b = open(id, await tokenOf(id, "1234", "B")), c = open(id, await tokenOf(id, "1234", "C"));
+  await Promise.all([a.opened, b.opened, c.opened]);
+  a.send({ t: "send", cid: "cid-00001", body: await K.seal({ name: "A", text: "こんにちは" }) });
+  const [ma, mb, mc] = [await a.next(), await b.next(), await c.next()];
+  assert.deepEqual([ma.m.read, mb.m.read, mc.m.read], [0, undefined, undefined]);
+  b.send({ t: "read", id: ma.m.id });
+  assert.deepEqual(await a.next(), { t: "read", from: 0, to: ma.m.id });
+  assert.deepEqual(await c.next(), { t: "read", from: 0, to: ma.m.id });
+  c.send({ t: "read", id: ma.m.id });
+  assert.deepEqual(await a.next(), { t: "read", from: 0, to: ma.m.id });
+  assert.deepEqual(await b.next(), { t: "read", from: 0, to: ma.m.id });
+  b.send({ t: "read", id: ma.m.id }); // 同じ端末の二度目は数えない
+  a.send({ t: "history" });
+  const h = await a.next();
+  assert.equal(h.list[0].read, 2);
+  b.send({ t: "history" });
+  assert.equal((await b.next()).list[0].read, undefined);
+  a.close(); b.close(); c.close();
+});
+
 test("履歴は 50 件ずつ", async () => {
   const id = await newRoom();
   const a = open(id, await tokenOf(id, "1234"));
