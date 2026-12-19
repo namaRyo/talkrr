@@ -12,6 +12,7 @@ const MAX_SUBSCRIPTIONS = 100;
 const PAGE = 50;
 const SYNC_MAX = 200;
 const AI_DAILY_LIMIT = 50;
+const DELIVERY_MS = 7 * 24 * 60 * 60 * 1000;
 /** 暗号文の長さ。4000 文字の発言がどんな文字でも収まる大きさ */
 export const MAX_BODY = 40_000;
 /** SQLite の Durable Object は 1 行 2MB まで。16 は暗号化で増える分 */
@@ -20,7 +21,8 @@ export const MAX_IMAGE = 1_900_000 + 16;
 /** check は、URL の鍵を持っていることの証明。鍵そのものはサーバーには来ない */
 type Config = { name: string; salt: string; pinHash: string; check: string };
 type SessionMode = "chat" | "ai";
-type Session = { hash: string; member: string; mode: SessionMode };
+type SessionRow = { hash: string; member: string; mode: SessionMode };
+type Session = SessionRow & { typing?: boolean; typingAt?: number };
 type AiMessage = { role: "user" | "assistant"; content: string };
 type Reaction = { emoji: string; n: number; mine: number };
 type Row = {
@@ -42,7 +44,7 @@ export class Room extends DurableObject<Env> {
   /** 前の版で作った部屋を、今の形に直す */
   private migrate() {
     const version = this.ctx.storage.kv.get<number>("schema") ?? 1;
-    if (version >= 6) return;
+    if (version >= 7) return;
     this.ctx.storage.transactionSync(() => {
       if (version < 2) {
         this.sql.exec("DROP TABLE sessions"); // 入室中の人は PIN の入れ直しになる
@@ -55,6 +57,7 @@ export class Room extends DurableObject<Env> {
         this.createSchema5();
       }
       if (version < 6) this.createSchema6();
+      if (version < 7) this.createSchema7();
     });
   }
   private createSchema2() {
@@ -79,6 +82,18 @@ export class Room extends DurableObject<Env> {
     this.sql.exec("CREATE TABLE reactions (message INTEGER NOT NULL, member TEXT NOT NULL, emoji TEXT NOT NULL, PRIMARY KEY (message, member))");
     this.ctx.storage.kv.put("schema", 6);
   }
+  private createSchema7() {
+    this.sql.exec("CREATE TABLE members (member TEXT PRIMARY KEY, joinedAt INTEGER NOT NULL)");
+    this.sql.exec("CREATE TABLE deliveries (message INTEGER NOT NULL, member TEXT NOT NULL, PRIMARY KEY (message, member))");
+    this.sql.exec("CREATE TABLE authors (message INTEGER PRIMARY KEY, member TEXT NOT NULL)");
+    this.sql.exec("INSERT OR IGNORE INTO members SELECT member, 0 FROM messages");
+    this.sql.exec("INSERT OR IGNORE INTO members SELECT member, 0 FROM reads");
+    this.sql.exec("INSERT OR IGNORE INTO members SELECT member, 0 FROM subscriptions");
+    this.sql.exec("INSERT INTO authors SELECT id, member FROM messages");
+    this.sql.exec("ALTER TABLE reactions ADD COLUMN at INTEGER NOT NULL DEFAULT 0");
+    this.sql.exec("UPDATE reactions SET at = ?", Date.now());
+    this.ctx.storage.kv.put("schema", 7);
+  }
 
   private get config(): Config | undefined {
     return this.ctx.storage.kv.get<Config>("config");
@@ -98,6 +113,7 @@ export class Room extends DurableObject<Env> {
     this.createSchema4();
     this.createSchema5();
     this.createSchema6();
+    this.createSchema7();
     this.sql.exec(Throttle.SCHEMA);
     this.sql.exec("CREATE TABLE IF NOT EXISTS misses (who TEXT PRIMARY KEY, n INTEGER NOT NULL, lockedUntil INTEGER NOT NULL, at INTEGER NOT NULL)");
     this.ctx.storage.kv.put("config", { name, salt, pinHash, check } satisfies Config);
@@ -169,6 +185,11 @@ export class Room extends DurableObject<Env> {
     this.sql.exec("DELETE FROM sessions WHERE expiresAt < ?", Date.now());
     const mode: SessionMode = pin === "0000" ? "ai" : "chat";
     this.sql.exec("INSERT INTO sessions (hash, member, expiresAt, mode) VALUES (?, ?, ?, ?)", hash, member, Date.now() + SESSION_MS, mode);
+    if (mode === "chat") {
+      this.sql.exec("INSERT OR IGNORE INTO members VALUES (?, ?)", member, Date.now());
+      this.expireDeliveries();
+      this.ctx.waitUntil(this.scheduleExpiry());
+    }
     return { token, room: config.name, pushKey: publicKey, mode };
   }
 
@@ -191,8 +212,8 @@ export class Room extends DurableObject<Env> {
     if (!this.config) return null;
     const now = Date.now();
     const row = mode === null
-      ? this.sql.exec<Session>("UPDATE sessions SET expiresAt = ? WHERE hash = ? AND expiresAt > ? RETURNING hash, member, mode", now + SESSION_MS, hash, now)
-      : this.sql.exec<Session>("UPDATE sessions SET expiresAt = ? WHERE hash = ? AND expiresAt > ? AND mode = ? RETURNING hash, member, mode", now + SESSION_MS, hash, now, mode);
+      ? this.sql.exec<SessionRow>("UPDATE sessions SET expiresAt = ? WHERE hash = ? AND expiresAt > ? RETURNING hash, member, mode", now + SESSION_MS, hash, now)
+      : this.sql.exec<SessionRow>("UPDATE sessions SET expiresAt = ? WHERE hash = ? AND expiresAt > ? AND mode = ? RETURNING hash, member, mode", now + SESSION_MS, hash, now, mode);
     return row.toArray()[0] ?? null;
   }
 
@@ -311,6 +332,7 @@ export class Room extends DurableObject<Env> {
     } else {
       this.ctx.acceptWebSocket(server);
       server.serializeAttachment(s);
+      this.sendPresence();
     }
     return new Response(null, { status: 101, webSocket: client, headers: { "Sec-WebSocket-Protocol": "talkrr" } });
   }
@@ -318,7 +340,7 @@ export class Room extends DurableObject<Env> {
   webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
     const s = ws.deserializeAttachment() as Session | null;
     if (!s || !this.config || typeof raw !== "string" || raw.length > MAX_BODY + 200) return;
-    let m: { t?: unknown; cid?: unknown; body?: unknown; after?: unknown; before?: unknown; id?: unknown; emoji?: unknown };
+    let m: { t?: unknown; cid?: unknown; body?: unknown; after?: unknown; before?: unknown; id?: unknown; emoji?: unknown; typing?: unknown };
     try { m = JSON.parse(raw); } catch { return; }
     if (!m || typeof m !== "object") return;
 
@@ -331,36 +353,109 @@ export class Room extends DurableObject<Env> {
       this.remove(m.id as number, s.member);
     } else if (m.t === "react" && Number.isSafeInteger(m.id) && isReaction(m.emoji)) {
       this.react(m.id as number, m.emoji, s.member);
+    } else if (m.t === "typing" && typeof m.typing === "boolean") {
+      const now = Date.now();
+      if (m.typing && now - (s.typingAt ?? 0) < 250) return;
+      s.typing = m.typing; s.typingAt = now;
+      ws.serializeAttachment(s);
+      this.sendAll((other) => other.member === s.member ? undefined : { t: "typing", from: s.member, typing: m.typing });
+    } else if (m.t === "ack" && Number.isSafeInteger(m.id)) {
+      this.acknowledge(m.id as number, s.member);
     } else if (m.t === "read" && Number.isSafeInteger(m.id)) {
       this.markRead(s.member, m.id as number);
     } else if (m.t === "sync" && Number.isSafeInteger(m.after)) {
       // 切れていた間の分
-      const rows = this.sql.exec<Row>(`SELECT *, ${READ_COUNT} AS read, ${REACTIONS} AS reactions FROM messages WHERE id > ? ORDER BY id LIMIT ?`, s.member, m.after as number, SYNC_MAX).toArray();
+      const rows = this.sql.exec<Row>(`SELECT *, ${READ_COUNT} AS read, ${REACTIONS} AS reactions FROM messages WHERE id > ? AND ${PENDING} ORDER BY id LIMIT ?`, s.member, m.after as number, s.member, s.member, SYNC_MAX).toArray();
       ws.send(JSON.stringify({ t: "sync", list: rows.map((r) => view(r, s.member)), more: rows.length === SYNC_MAX, gone: this.deletedIds() }));
     } else if (m.t === "history") {
       const before = Number.isSafeInteger(m.before) ? (m.before as number) : Number.MAX_SAFE_INTEGER;
-      const rows = this.sql.exec<Row>(`SELECT *, ${READ_COUNT} AS read, ${REACTIONS} AS reactions FROM messages WHERE id < ? ORDER BY id DESC LIMIT ?`, s.member, before, PAGE + 1).toArray();
+      this.expireDeliveries();
+      const rows = this.sql.exec<Row>(`SELECT *, ${READ_COUNT} AS read, ${REACTIONS} AS reactions FROM messages WHERE id < ? AND ${PENDING} ORDER BY id DESC LIMIT ?`, s.member, before, s.member, s.member, PAGE + 1).toArray();
       const more = rows.length > PAGE;
       const list = rows.slice(0, PAGE).reverse().map((r) => view(r, s.member));
       // 最初の 1 回だけ、これまでに削除された番号も渡す（引用の表示に使う）
       const gone = m.before === undefined ? this.deletedIds() : [];
       const readId = this.sql.exec<{ id: number }>("SELECT id FROM reads WHERE member = ?", s.member).toArray()[0]?.id ?? 0;
       const unreadId = this.sql.exec<{ id: number }>("SELECT id FROM messages WHERE id > ? ORDER BY id LIMIT 1", readId).toArray()[0]?.id ?? null;
-      ws.send(JSON.stringify({ t: "history", list, more, gone, unreadId }));
+      const reads = this.sql.exec<{ id: number }>("SELECT id FROM reads WHERE member != ?", s.member).toArray().map((r) => r.id);
+      const reactionList = this.sql.exec<{ message: number }>("SELECT DISTINCT message FROM reactions").toArray()
+        .map((r) => ({ id: r.message, reactions: this.reactions(r.message, s.member) }));
+      ws.send(JSON.stringify({ t: "history", list, more, gone, unreadId, readId, reads, reactionList }));
     }
+  }
+
+  webSocketClose(ws: WebSocket) {
+    this.disconnected(ws);
+  }
+
+  webSocketError(ws: WebSocket) {
+    this.disconnected(ws);
+  }
+
+  private disconnected(ws: WebSocket) {
+    const s = ws.deserializeAttachment() as Session | null;
+    if (s?.typing) this.sendAll((other) => other.member === s.member ? undefined : { t: "typing", from: s.member, typing: false });
+    this.sendPresence(ws);
+  }
+
+  private sendPresence(closed?: WebSocket) {
+    const online = new Set(this.ctx.getWebSockets().filter((ws) => ws !== closed).map((ws) => (ws.deserializeAttachment() as Session | null)?.member).filter(Boolean)).size;
+    this.sendAll(() => ({ t: "presence", online }));
+  }
+
+  private acknowledge(id: number, member: string) {
+    this.ctx.storage.transactionSync(() => {
+      const message = this.sql.exec<{ at: number }>("SELECT at FROM messages WHERE id = ?", id).toArray()[0];
+      if (!message) return;
+      const joinedAt = this.sql.exec<{ joinedAt: number }>("SELECT joinedAt FROM members WHERE member = ?", member).toArray()[0]?.joinedAt;
+      if (joinedAt === undefined || joinedAt > message.at) return;
+      this.sql.exec("INSERT OR IGNORE INTO deliveries VALUES (?, ?)", id, member);
+      const delivered = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM deliveries WHERE message = ?", id).one().n;
+      const targets = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM members WHERE joinedAt <= ?", message.at).one().n;
+      if (delivered >= targets) this.purgeMessage(id);
+    });
+  }
+
+  private purgeMessage(id: number) {
+    const image = this.sql.exec<{ image: string | null }>("SELECT image FROM messages WHERE id = ?", id).toArray()[0]?.image;
+    if (image) this.sql.exec("DELETE FROM images WHERE id = ?", image);
+    this.sql.exec("DELETE FROM deliveries WHERE message = ?", id);
+    this.sql.exec("DELETE FROM messages WHERE id = ?", id);
+  }
+
+  private expireDeliveries() {
+    const cutoff = Date.now() - DELIVERY_MS;
+    const expired = this.sql.exec<{ id: number }>("SELECT id FROM messages WHERE at < ?", cutoff).toArray();
+    this.ctx.storage.transactionSync(() => {
+      for (const { id } of expired) this.purgeMessage(id);
+      this.sql.exec("DELETE FROM reactions WHERE at < ?", cutoff);
+    });
+  }
+
+  async alarm() {
+    this.expireDeliveries();
+    await this.scheduleExpiry();
+  }
+
+  private async scheduleExpiry() {
+    const messageAt = this.sql.exec<{ at: number | null }>("SELECT MIN(at) AS at FROM messages").one().at;
+    const reactionAt = this.sql.exec<{ at: number | null }>("SELECT MIN(at) AS at FROM reactions").one().at;
+    const oldest = [messageAt, reactionAt].filter((at): at is number => at !== null).sort((a, b) => a - b)[0];
+    if (oldest !== undefined) await this.ctx.storage.setAlarm(oldest + DELIVERY_MS);
   }
 
   private react(id: number, emoji: string, member: string) {
     const changed = this.ctx.storage.transactionSync(() => {
-      const message = this.sql.exec<{ member: string }>("SELECT member FROM messages WHERE id = ?", id).toArray()[0];
+      const message = this.sql.exec<{ member: string }>("SELECT member FROM authors WHERE message = ?", id).toArray()[0];
       if (!message || message.member === member) return false;
       const previous = this.sql.exec<{ emoji: string }>("SELECT emoji FROM reactions WHERE message = ? AND member = ?", id, member).toArray()[0];
       if (previous?.emoji === emoji) this.sql.exec("DELETE FROM reactions WHERE message = ? AND member = ?", id, member);
-      else this.sql.exec("INSERT INTO reactions VALUES (?, ?, ?) ON CONFLICT(message, member) DO UPDATE SET emoji = excluded.emoji", id, member, emoji);
+      else this.sql.exec("INSERT INTO reactions VALUES (?, ?, ?, ?) ON CONFLICT(message, member) DO UPDATE SET emoji = excluded.emoji, at = excluded.at", id, member, emoji, Date.now());
       return true;
     });
     if (!changed) return;
     this.sendAll((s) => ({ t: "react", id, reactions: this.reactions(id, s.member) }));
+    this.ctx.waitUntil(this.scheduleExpiry());
   }
 
   private reactions(id: number, member: string): Reaction[] {
@@ -369,7 +464,7 @@ export class Room extends DurableObject<Env> {
 
   private markRead(member: string, requested: number) {
     // 未来の番号を送って、まだ届いていない発言まで読んだことにはできないようにする
-    const id = this.sql.exec<{ id: number | null }>("SELECT MAX(id) AS id FROM messages WHERE id <= ?", requested).one().id ?? 0;
+    const id = this.sql.exec<{ id: number | null }>("SELECT MAX(message) AS id FROM authors WHERE message <= ?", requested).one().id ?? 0;
     const previous = this.sql.exec<{ id: number }>("SELECT id FROM reads WHERE member = ?", member).toArray()[0]?.id ?? 0;
     if (id <= previous) return;
     this.sql.exec("INSERT INTO reads VALUES (?, ?) ON CONFLICT(member) DO UPDATE SET id = excluded.id", member, id);
@@ -382,12 +477,12 @@ export class Room extends DurableObject<Env> {
 
   /** 投稿した本人の発言だけを消す。画像も一緒に消す */
   private remove(id: number, member: string) {
-    const row = this.sql.exec<Row>("SELECT * FROM messages WHERE id = ? AND member = ?", id, member).toArray()[0];
+    const row = this.sql.exec<Row>("SELECT member FROM authors WHERE message = ? AND member = ?", id, member).toArray()[0];
     if (!row) return;
     this.ctx.storage.transactionSync(() => {
-      if (row.image) this.sql.exec("DELETE FROM images WHERE id = ?", row.image);
+      this.purgeMessage(id);
+      this.sql.exec("DELETE FROM authors WHERE message = ?", id);
       this.sql.exec("DELETE FROM reactions WHERE message = ?", id);
-      this.sql.exec("DELETE FROM messages WHERE id = ?", id);
       this.sql.exec("INSERT INTO deletions VALUES (?)", id);
     });
     this.sendAll(() => ({ t: "del", id }));
@@ -398,14 +493,17 @@ export class Room extends DurableObject<Env> {
   }
 
   private insert(s: Session, cid: string, body: string, image: string | null): Row {
-    return this.sql.exec<Row>(
+    const row = this.sql.exec<Row>(
       "INSERT INTO messages (cid, member, body, image, at) VALUES (?, ?, ?, ?, ?) RETURNING *",
       cid, s.member, body, image, Date.now(),
     ).one();
+    this.sql.exec("INSERT INTO authors VALUES (?, ?)", row.id, s.member);
+    return row;
   }
 
   private broadcast(row: Row) {
     this.ctx.waitUntil(this.notify(row.member));
+    this.ctx.waitUntil(this.scheduleExpiry());
     this.sendAll((s) => ({ t: "msg", m: view(row, s.member) }));
   }
 
@@ -421,6 +519,7 @@ export class Room extends DurableObject<Env> {
 }
 
 const READ_COUNT = "(SELECT COUNT(*) FROM reads WHERE reads.member != messages.member AND reads.id >= messages.id)";
+const PENDING = "NOT EXISTS (SELECT 1 FROM deliveries WHERE message = messages.id AND member = ?) AND at >= (SELECT joinedAt FROM members WHERE member = ?)";
 const REACTIONS = "(SELECT json_group_array(json_object('emoji', emoji, 'n', n, 'mine', mine)) FROM (SELECT emoji, COUNT(*) AS n, MAX(reactions.member = ?) AS mine FROM reactions WHERE message = messages.id GROUP BY emoji ORDER BY CASE emoji WHEN '👍' THEN 1 WHEN '❤️' THEN 2 ELSE 3 END))";
 const EMOJIS = ["👍", "❤️", "😂", "😍", "😱", "😅", "😭"];
 const isReaction = (v: unknown): v is string => typeof v === "string" && EMOJIS.includes(v);

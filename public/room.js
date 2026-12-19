@@ -1,6 +1,7 @@
 import { fromBase64, keyFromHash, openKey } from "/crypto.js";
 import { linkify } from "/linkify.js";
 import { canPrompt, install, installed, ios, knownRooms, setupInstall } from "/app.js";
+import { deleteLocalRoom, deleteMessage, localMessages, saveMessage } from "/local.js";
 
 const $ = (s) => document.querySelector(s);
 const base = `/api/r/${location.pathname.split("/")[2]}`;
@@ -22,6 +23,7 @@ let ws = null;
 let lastId = 0;
 let readId = 0;
 let oldestId = null;
+let historyRead = false;
 let retry = 0;
 let retryTimer = 0;
 let unread = 0;
@@ -243,7 +245,19 @@ function enter(name) {
   $("#text").value = draft; draft = ""; grow();
   $("#waiting").append(...[...pending.values()].map((p) => p.el));
   $("#text").focus();
-  connect();
+  const started = epoch;
+  localMessages(ROOM_ID, keyReady).then((list) => {
+    if (started !== epoch) return;
+    for (const m of list) place(m);
+    oldestId = list[0]?.id ?? 0;
+    lastId = list.at(-1)?.id ?? 0;
+    $("#older").hidden = true;
+    days(); toBottom();
+    connect();
+  }).catch((error) => {
+    console.error(error);
+    if (started === epoch) { status("ブラウザに履歴を保存できません。サイトの保存容量を確認してください。"); connect(); }
+  });
   closeNotices();
   if (notifyOn) subscribe().catch(console.error); // 登録は切れることがあるので、入室のたびに確かめる
 }
@@ -282,6 +296,7 @@ function hold(seconds) {
 /** 削除された部屋の鍵と名前を、ブラウザから消す */
 function forget() {
   for (const k of [KEY_KEY, ROOM_KEY, NAME_KEY, LOCK_KEY, NOTIFY_KEY, AI_KEY]) store.remove(k);
+  deleteLocalRoom(ROOM_ID).catch(console.error);
   registration().then((r) => r && Promise.all([r.unregister(), removeRoomName()])).catch(() => {});
 }
 
@@ -294,14 +309,15 @@ function disconnect() {
 
 /** 入室の画面に戻す。表示中の発言は消す。書きかけと送信中のものは、PIN を入れた後に続きから使えるよう残す */
 function gate(message = "") {
-  token = null; joined = false; aiMode = false; epoch++; lastId = 0; readId = 0; oldestId = null; unread = 0; unreadFrom = null; retry = 0;
+  stopTyping();
+  token = null; joined = false; aiMode = false; epoch++; lastId = 0; readId = 0; oldestId = null; historyRead = false; unread = 0; unreadFrom = null; retry = 0;
   if (!$("#chat").hidden) draft = $("#text").value;
   seen.clear(); known.clear(); gone.clear(); setReply(null); jumpTo = null; title();
   for (const url of images.values()) url.then(URL.revokeObjectURL, () => {});
   images.clear();
   $("#list").replaceChildren(); $("#waiting").replaceChildren();
   $("#viewer").close(); $("#settings").close();
-  $("#text").value = ""; status("");
+  $("#text").value = ""; status(""); resetPresence();
   $("#chat h1").textContent = "";
   $("#chat").hidden = $("#naming").hidden = true; $("#gate").hidden = false;
   $("#ai").hidden = true;
@@ -357,15 +373,14 @@ function connect() {
     if (!token) return;
     if (code === 4401) return gate(); // PIN が変わったなど
     if (code === 4404) { forget(); return kick("NOT AVAILABLE"); }
-    status("接続が切れました。つなぎ直しています…");
+    status("接続が切れました。つなぎ直しています…"); resetPresence();
     reconnectLater();
   }
   socket.onclose = (e) => drop(e.code);
   socket.onopen = () => {
     retry = 0; readId = 0;
     status(""); jumpTo = null;
-    if (oldestId === null) send({ t: "history" });
-    else send({ t: "sync", after: lastId });
+    send({ t: "history" });
     for (const [cid, p] of pending) if (p.body) send({ t: "send", cid, body: p.body });
   };
   socket.onmessage = (e) => {
@@ -373,6 +388,8 @@ function connect() {
     if (e.data === "pong" || ws !== socket) return;
     const d = JSON.parse(e.data);
     if (d.t === "bye") return drop(d.code);
+    if (d.t === "presence") { showPresence(d.online); return; }
+    if (d.t === "typing") { showTyping(d.from, d.typing); return; }
     if (d.t === "read") {
       const started = epoch;
       inbox = inbox.then(() => { if (started === epoch) updateReads(d.from, d.to); }).catch(console.error);
@@ -390,9 +407,16 @@ function connect() {
       if (d.t === "del") { if (started === epoch) removeAll([d.id]); return; }
       const list = await Promise.all((d.t === "msg" ? [d.m] : d.list).map(decrypt));
       if (started !== epoch) return;
+      for (const m of list) await persist(m);
       if (d.gone) removeAll(d.gone);
-      if (d.t === "history") history(list, d.more, d.unreadId); else receive(list);
-    }).catch(console.error);
+      if (d.t === "history") history(list, d); else receive(list);
+    }).catch((error) => {
+      console.error(error);
+      if (started === epoch) {
+        status("受信した発言を保存できませんでした。つなぎ直しています…");
+        disconnect(); reconnectLater();
+      }
+    });
   };
 }
 let inbox = Promise.resolve();
@@ -412,6 +436,15 @@ async function decrypt(m) {
     return { ...m, name, reply, w: size(v.w), h: size(v.h), type: imageType(v.type), iv: String(v.iv) };
   } catch { return { ...m, broken: true, image: null, name: "", text: "（この発言は復号できません）" }; }
 }
+async function persist(m) {
+  if (m.image && !m.broken && !m.data) {
+    const response = await fetch(`${base}/image/${m.image}`, { headers: auth() });
+    if (!response.ok) throw new Error(`画像を受信できません (${response.status})`);
+    m.data = await response.arrayBuffer();
+  }
+  await saveMessage(ROOM_ID, m, keyReady);
+  send({ t: "ack", id: m.id });
+}
 function send(o) {
   if (ws?.readyState !== 1) return false;
   ws.send(JSON.stringify(o));
@@ -427,6 +460,25 @@ addEventListener("online", reconnectNow);
 function status(text) {
   $("#status").textContent = text;
   $("#status").hidden = !text;
+}
+
+const typingMembers = new Map();
+function showPresence(online) {
+  const others = Math.max(0, Number(online) - 1);
+  $("#presence").hidden = !others;
+  $("#presence").textContent = `オンライン${others > 1 ? ` ${others}` : ""}`;
+}
+function showTyping(member, typing) {
+  clearTimeout(typingMembers.get(member));
+  if (typing) typingMembers.set(member, setTimeout(() => showTyping(member, false), 4000));
+  else typingMembers.delete(member);
+  $("#typing").hidden = typingMembers.size === 0;
+}
+function resetPresence() {
+  $("#presence").hidden = true;
+  for (const timer of typingMembers.values()) clearTimeout(timer);
+  typingMembers.clear();
+  $("#typing").hidden = true;
 }
 
 // ---- 引用返信 ----
@@ -462,7 +514,7 @@ function quoteBox(reply, tag = "button") {
   if (q.image) {
     const img = node("img");
     img.alt = "";
-    loadImage(q).then((url) => { img.src = url; box.prepend(img); }, () => {});
+    loadImage({ ...q, data: orig?.data }).then((url) => { img.src = url; box.prepend(img); }, () => {});
   }
   box.append(words);
   if (tag === "button") {
@@ -484,6 +536,7 @@ function removeAll(ids) {
     gone.add(id); seen.add(id);
     const m = known.get(id);
     known.delete(id);
+    deleteMessage(ROOM_ID, id).catch(console.error);
     $("#list").querySelector(`.msg[data-id="${id}"]`)?.remove();
     if (m?.image && images.has(m.image)) {
       const image = images.get(m.image);
@@ -529,25 +582,29 @@ const log = $("#log");
 const atBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 80;
 const toBottom = () => { log.scrollTop = log.scrollHeight; };
 
-function history(list, more, unreadId) {
-  const first = oldestId === null;
-  if (first) unreadFrom = unreadId ?? null;
+function history(list, d) {
+  const stick = atBottom();
   const height = log.scrollHeight, top = log.scrollTop;
   for (const m of list) { settle(m); place(m); }
+  if (!historyRead) {
+    const first = [...$("#list").querySelectorAll(".msg")].find((el) => Number(el.dataset.id) > d.readId);
+    unreadFrom = d.unreadId ?? (first ? Number(first.dataset.id) : null);
+    historyRead = true;
+  }
+  updateReadStates(d.reads ?? []);
+  for (const r of d.reactionList ?? []) updateReactions(r.id, r.reactions);
   days();
   oldestId = Math.min(oldestId ?? Infinity, list[0]?.id ?? Infinity);
   if (oldestId === Infinity) oldestId = 0;
   lastId = Math.max(lastId, list.at(-1)?.id ?? 0);
-  $("#older").hidden = !more;
-  $("#older").disabled = false;
-  if (first) toBottom();
+  $("#older").hidden = true;
+  if (stick) toBottom();
   else log.scrollTop = top + log.scrollHeight - height;
+  if (d.more && list[0]) send({ t: "history", before: list[0].id });
   if (jumpTo !== null) jump(jumpTo);
   sendRead();
 }
-$("#older").addEventListener("click", (e) => {
-  if (send({ t: "history", before: oldestId })) e.target.disabled = true;
-});
+$("#older").addEventListener("click", (e) => { e.target.hidden = true; });
 
 /** 番号の順になる場所に入れる。表示済みなら何もしない */
 function place(m) {
@@ -617,12 +674,23 @@ function meta(m) {
   return `${m.read ? `既読 ${m.read}　` : ""}${date} ${time}`;
 }
 
+function updateReadStates(reads) {
+  for (const [id, m] of known) {
+    if (!m.mine) continue;
+    m.read = reads.filter((readId) => readId >= id).length;
+    const metaEl = document.querySelector(`.msg[data-id="${id}"] .sub`);
+    if (metaEl) metaEl.textContent = meta(m);
+    saveMessage(ROOM_ID, m, keyReady).catch(console.error);
+  }
+}
+
 function updateReads(from, to) {
   for (const [id, m] of known) {
     if (!m.mine || id <= from || id > to) continue;
     m.read = (m.read ?? 0) + 1;
     const metaEl = document.querySelector(`.msg[data-id="${id}"] .sub`);
     if (metaEl) metaEl.textContent = meta(m);
+    saveMessage(ROOM_ID, m, keyReady).catch(console.error);
   }
 }
 
@@ -758,6 +826,7 @@ function updateReactions(id, reactions) {
   if (!m || !el || !Array.isArray(reactions)) return;
   m.reactions = reactions;
   el.querySelector(".reactions")?.replaceWith(reactionBar(id, reactions, el.classList.contains("mine")));
+  saveMessage(ROOM_ID, m, keyReady).catch(console.error);
 }
 
 /** 日付の見出しを付け直す */
@@ -775,12 +844,13 @@ function days() {
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const images = new Map(); // id -> Promise<blob URL>
 
-function loadImage({ image: id, iv, type }) {
+function loadImage({ image: id, iv, type, data }) {
   if (!images.has(id)) {
-    const p = fetch(`${base}/image/${id}`, { headers: auth() })
-      .then((r) => { if (!r.ok) throw new Error(); return r.arrayBuffer(); })
-      .then(async (data) => (await keyReady).openBytes(iv, data))
-      .then((data) => URL.createObjectURL(new Blob([data], { type })));
+    const encrypted = data ? Promise.resolve(data) : fetch(`${base}/image/${id}`, { headers: auth() })
+      .then((r) => { if (!r.ok) throw new Error(); return r.arrayBuffer(); });
+    const p = encrypted
+      .then(async (bytes) => (await keyReady).openBytes(iv, bytes))
+      .then((bytes) => URL.createObjectURL(new Blob([bytes], { type })));
     p.catch(() => images.delete(id));
     images.set(id, p);
   }
@@ -820,7 +890,22 @@ $("#viewer").addEventListener("close", () => $("#viewer img").removeAttribute("s
 
 const text = $("#text");
 function grow() { text.style.height = "auto"; text.style.height = `${text.scrollHeight + 2}px`; }
-text.addEventListener("input", grow);
+let typingSent = false, typingAt = 0, typingTimer = 0;
+function typingActivity() {
+  const now = Date.now();
+  if (now - typingAt > 1000) {
+    typingSent = send({ t: "typing", typing: true });
+    typingAt = now;
+  }
+  clearTimeout(typingTimer);
+  typingTimer = setTimeout(stopTyping, 1600);
+}
+function stopTyping() {
+  clearTimeout(typingTimer);
+  if (typingSent) send({ t: "typing", typing: false });
+  typingSent = false;
+}
+text.addEventListener("input", () => { grow(); typingActivity(); });
 
 function waiting(el, cid) {
   const wrap = node("div", "msg mine pending");
@@ -833,6 +918,7 @@ function waiting(el, cid) {
 let outbox = Promise.resolve(); // 書いた順に送る
 $("#compose").addEventListener("submit", (e) => {
   e.preventDefault();
+  stopTyping();
   const value = text.value.trim();
   if (!value) return;
   const cid = uuid();

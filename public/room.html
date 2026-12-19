@@ -31,6 +31,7 @@
 <main id="chat" hidden>
   <header>
     <h1></h1>
+    <span id="presence" class="sub" role="status" hidden></span>
     <button id="open-settings" type="button">設定</button>
     <button id="exit" type="button">退室</button>
   </header>
@@ -42,6 +43,7 @@
   <footer>
     <p id="toast" role="status"></p>
     <p id="status" role="status" hidden></p>
+    <p id="typing" class="sub" role="status" hidden>相手が入力中…</p>
     <div id="replying" hidden>
       <div id="reply-preview"></div>
       <button id="reply-cancel" type="button">取消</button>

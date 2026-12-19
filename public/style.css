@@ -41,6 +41,8 @@ label input { color: var(--text); font-size: 1rem; }
 #chat > *, #ai > * { min-width: 0; }
 header { display: flex; align-items: center; gap: .75rem; padding: .6rem 1rem; border-bottom: 1px solid var(--line); }
 header h1 { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#presence { color: var(--accent); font-size: .75rem; white-space: nowrap; }
+#presence::before { content: ""; display: inline-block; width: .5rem; height: .5rem; margin-right: .3rem; border-radius: 50%; background: var(--accent); }
 #log, #ai-log { overflow-y: auto; padding: 1rem; overflow-wrap: anywhere; }
 #older { display: block; margin: 0 auto 1rem; }
 .day { text-align: center; color: var(--sub); font-size: .8rem; margin: 1rem 0 .5rem; }
@@ -91,7 +93,7 @@ header h1 { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: now
 footer { border-top: 1px solid var(--line); padding: .6rem 1rem calc(.6rem + env(safe-area-inset-bottom)); }
 #compose, #ai-compose { display: flex; gap: .5rem; align-items: flex-end; }
 #text, #ai-text { flex: 1; resize: none; max-height: 9rem; line-height: 1.5; }
-#status, #ai-status { font-size: .85rem; color: var(--sub); margin: 0 0 .4rem; }
+#status, #ai-status, #typing { font-size: .85rem; color: var(--sub); margin: 0 0 .4rem; }
 #chat footer { position: relative; }
 #toast { position: absolute; left: 50%; bottom: calc(100% + .75rem); transform: translateX(-50%); margin: 0; padding: .35rem .9rem; border-radius: 1rem; background: var(--text); color: var(--bg); font-size: .85rem; white-space: nowrap; pointer-events: none; }
 #toast:empty { padding: 0; }

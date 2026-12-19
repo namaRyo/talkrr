@@ -60,13 +60,22 @@ const tokenOf = async (...a) => (await (await enter(...a)).json()).token;
 function open(id, token) {
   const ws = new WebSocket(`${B.replace("http", "ws")}/api/r/${id}/ws`, ["talkrr", token]);
   const queue = [], waiters = [];
-  ws.onmessage = (e) => { const d = JSON.parse(e.data); waiters.length ? waiters.shift()(d) : queue.push(d); };
+  ws.onmessage = (e) => {
+    const d = JSON.parse(e.data), i = waiters.findIndex((w) => w.match(d));
+    if (i >= 0) waiters.splice(i, 1)[0].resolve(d);
+    else queue.push(d);
+  };
   const closed = new Promise((r) => (ws.onclose = (e) => r(e.code)));
   const opened = new Promise((r) => (ws.onopen = r));
   return {
     opened, closed, close: () => ws.close(),
     send: (o) => ws.send(JSON.stringify(o)),
-    next: () => new Promise((r, x) => { if (queue.length) return r(queue.shift()); waiters.push(r); setTimeout(() => x(new Error("届かない")), 5000); }),
+    next: (match = (d) => d.t !== "presence") => new Promise((r, x) => {
+      const i = queue.findIndex(match);
+      if (i >= 0) return r(queue.splice(i, 1)[0]);
+      waiters.push({ match, resolve: r });
+      setTimeout(() => x(new Error("届かない")), 5000);
+    }),
   };
 }
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
@@ -258,6 +267,46 @@ test("リアクションは他人の発言に端末ごとに1つ付けられ、�
   assert.deepEqual((await b.next()).reactions, [{ emoji: "😅", n: 1, mine: 0 }]);
   assert.deepEqual((await c.next()).reactions, [{ emoji: "😅", n: 1, mine: 1 }]);
   a.close(); b.close(); c.close();
+});
+
+test("配達済みの暗号文は全端末の保存確認後にサーバーから消える", async () => {
+  const id = await newRoom();
+  const a = open(id, await tokenOf(id, "1234", "A")), b = open(id, await tokenOf(id, "1234", "B"));
+  await Promise.all([a.opened, b.opened]);
+  a.send({ t: "send", cid: "cid-delivery", body: await K.seal({ text: "配達" }) });
+  const sent = await a.next(); await b.next();
+  a.send({ t: "ack", id: sent.m.id });
+  b.send({ t: "history" });
+  assert.equal((await b.next()).list.length, 1);
+  b.send({ t: "ack", id: sent.m.id });
+  b.send({ t: "history" });
+  assert.equal((await b.next()).list.length, 0);
+  a.send({ t: "history" });
+  assert.equal((await a.next()).list.length, 0);
+  b.send({ t: "read", id: sent.m.id });
+  assert.deepEqual(await a.next(), { t: "read", from: 0, to: sent.m.id });
+  a.send({ t: "del", id: sent.m.id });
+  assert.deepEqual(await b.next(), { t: "del", id: sent.m.id });
+  a.close(); b.close();
+});
+
+test("オンライン人数と入力中の状態が相手に届く", async () => {
+  const id = await newRoom();
+  const a = open(id, await tokenOf(id, "1234", "A"));
+  await a.opened;
+  assert.equal((await a.next((d) => d.t === "presence")).online, 1);
+  const b = open(id, await tokenOf(id, "1234", "B"));
+  await b.opened;
+  assert.equal((await a.next((d) => d.t === "presence")).online, 2);
+  b.send({ t: "typing", typing: true });
+  const typing = await a.next();
+  assert.equal(typing.t, "typing");
+  assert.equal(typing.typing, true);
+  b.send({ t: "typing", typing: false });
+  assert.equal((await a.next()).typing, false);
+  b.close();
+  assert.equal((await a.next((d) => d.t === "presence")).online, 1);
+  a.close(); b.close();
 });
 
 test("履歴は 50 件ずつ", async () => {
