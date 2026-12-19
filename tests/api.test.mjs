@@ -208,6 +208,49 @@ test("既読数は読んだ端末ごとに増え、本人の発言にだけ付�
   a.close(); b.close(); c.close();
 });
 
+test("入室前の既読位置から、最初の未読発言を返す", async () => {
+  const id = await newRoom();
+  const a = open(id, await tokenOf(id, "1234", "A"));
+  await a.opened;
+  a.send({ t: "send", cid: "cid-unread-1", body: await K.seal({ text: "未読" }) });
+  const sent = await a.next();
+  const b = open(id, await tokenOf(id, "1234", "B"));
+  await b.opened;
+  b.send({ t: "history" });
+  assert.equal((await b.next()).unreadId, sent.m.id);
+  b.send({ t: "read", id: sent.m.id });
+  await a.next();
+  b.close();
+  const again = open(id, await tokenOf(id, "1234", "B"));
+  await again.opened;
+  again.send({ t: "history" });
+  assert.equal((await again.next()).unreadId, null);
+  a.close(); again.close();
+});
+
+test("リアクションは端末ごとに1つで、付け替えと取り消しが全員に届く", async () => {
+  const id = await newRoom();
+  const a = open(id, await tokenOf(id, "1234", "A")), b = open(id, await tokenOf(id, "1234", "B"));
+  await Promise.all([a.opened, b.opened]);
+  a.send({ t: "send", cid: "cid-react-1", body: await K.seal({ text: "こんにちは" }) });
+  const sent = await a.next(); await b.next();
+  a.send({ t: "react", id: sent.m.id, emoji: "👍" });
+  assert.deepEqual((await a.next()).reactions, [{ emoji: "👍", n: 1, mine: 1 }]);
+  assert.deepEqual((await b.next()).reactions, [{ emoji: "👍", n: 1, mine: 0 }]);
+  b.send({ t: "react", id: sent.m.id, emoji: "👍" });
+  assert.deepEqual((await a.next()).reactions, [{ emoji: "👍", n: 2, mine: 1 }]);
+  assert.deepEqual((await b.next()).reactions, [{ emoji: "👍", n: 2, mine: 1 }]);
+  b.send({ t: "react", id: sent.m.id, emoji: "❤️" });
+  assert.deepEqual((await a.next()).reactions, [{ emoji: "👍", n: 1, mine: 1 }, { emoji: "❤️", n: 1, mine: 0 }]);
+  assert.deepEqual((await b.next()).reactions, [{ emoji: "👍", n: 1, mine: 0 }, { emoji: "❤️", n: 1, mine: 1 }]);
+  a.send({ t: "history" });
+  assert.deepEqual((await a.next()).list[0].reactions, [{ emoji: "👍", n: 1, mine: 1 }, { emoji: "❤️", n: 1, mine: 0 }]);
+  a.send({ t: "react", id: sent.m.id, emoji: "👍" });
+  assert.deepEqual((await a.next()).reactions, [{ emoji: "❤️", n: 1, mine: 0 }]);
+  assert.deepEqual((await b.next()).reactions, [{ emoji: "❤️", n: 1, mine: 1 }]);
+  a.close(); b.close();
+});
+
 test("履歴は 50 件ずつ", async () => {
   const id = await newRoom();
   const a = open(id, await tokenOf(id, "1234"));

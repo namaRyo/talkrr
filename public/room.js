@@ -25,6 +25,7 @@ let oldestId = null;
 let retry = 0;
 let retryTimer = 0;
 let unread = 0;
+let unreadFrom = null;
 let epoch = 0; // 退室するたびに増やし、復号中だった発言を捨てる
 const pending = new Map(); // cid -> { body, el }。body は暗号文
 const seen = new Set();
@@ -293,7 +294,7 @@ function disconnect() {
 
 /** 入室の画面に戻す。表示中の発言は消す。書きかけと送信中のものは、PIN を入れた後に続きから使えるよう残す */
 function gate(message = "") {
-  token = null; joined = false; aiMode = false; epoch++; lastId = 0; readId = 0; oldestId = null; unread = 0; retry = 0;
+  token = null; joined = false; aiMode = false; epoch++; lastId = 0; readId = 0; oldestId = null; unread = 0; unreadFrom = null; retry = 0;
   if (!$("#chat").hidden) draft = $("#text").value;
   seen.clear(); known.clear(); gone.clear(); setReply(null); jumpTo = null; title();
   for (const url of images.values()) url.then(URL.revokeObjectURL, () => {});
@@ -377,6 +378,11 @@ function connect() {
       inbox = inbox.then(() => { if (started === epoch) updateReads(d.from, d.to); }).catch(console.error);
       return;
     }
+    if (d.t === "react") {
+      const started = epoch;
+      inbox = inbox.then(() => { if (started === epoch) updateReactions(d.id, d.reactions); }).catch(console.error);
+      return;
+    }
     if (d.t === "sync" && d.more) send({ t: "sync", after: d.list.at(-1).id });
     // 復号には時間がかかるので、届いた順に 1 つずつ処理する
     const started = epoch;
@@ -385,7 +391,7 @@ function connect() {
       const list = await Promise.all((d.t === "msg" ? [d.m] : d.list).map(decrypt));
       if (started !== epoch) return;
       if (d.gone) removeAll(d.gone);
-      if (d.t === "history") history(list, d.more); else receive(list);
+      if (d.t === "history") history(list, d.more, d.unreadId); else receive(list);
     }).catch(console.error);
   };
 }
@@ -471,6 +477,10 @@ function removeAll(ids) {
   const fresh = ids.filter((id) => !gone.has(id));
   if (!fresh.length) return;
   for (const id of fresh) {
+    if (id === unreadFrom) {
+      const next = [...$("#list").querySelectorAll(".msg")].find((el) => Number(el.dataset.id) > id);
+      unreadFrom = next ? Number(next.dataset.id) : null;
+    }
     gone.add(id); seen.add(id);
     const m = known.get(id);
     known.delete(id);
@@ -519,8 +529,9 @@ const log = $("#log");
 const atBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 80;
 const toBottom = () => { log.scrollTop = log.scrollHeight; };
 
-function history(list, more) {
+function history(list, more, unreadId) {
   const first = oldestId === null;
+  if (first) unreadFrom = unreadId ?? null;
   const height = log.scrollHeight, top = log.scrollTop;
   for (const m of list) { settle(m); place(m); }
   days();
@@ -559,7 +570,11 @@ function receive(list) {
     lastId = Math.max(lastId, m.id);
     settle(m);
     if (!place(m)) continue;
-    if (m.mine) mine = true; else others++;
+    if (m.mine) mine = true;
+    else {
+      others++;
+      if (!looking()) unreadFrom ??= m.id;
+    }
   }
   days();
   if (stick || mine) toBottom();
@@ -632,18 +647,70 @@ function render(m) {
     if (!confirm(`この${m.image ? "画像" : "発言"}を削除しますか？\n全員の画面から消え、元に戻せません。`)) return;
     if (!send({ t: "del", id: m.id })) alert("接続が切れているため、削除できませんでした。つながってから、もう一度試してください。");
   });
-  if (!m.broken) act("返信", () => { setReply(m); $("#text").focus(); });
+  if (!m.broken) {
+    act("返信", () => { setReply(m); $("#text").focus(); });
+    if (!m.image) act("コピー", async (e) => {
+      const button = e.currentTarget;
+      try {
+        await navigator.clipboard.writeText(m.text);
+        button.textContent = "コピーしました";
+        setTimeout(() => { button.textContent = "コピー"; }, 1500);
+      } catch { alert("コピーできませんでした。本文を選択してコピーしてください。"); }
+    });
+  }
   line.append(acts);
   el.append(node("span", "sub", meta(m)), line);
+  if (!m.broken) el.append(reactionBar(m.id, m.reactions ?? []));
   return el;
+}
+
+const EMOJIS = ["👍", "❤️", "😂"];
+function reactionBar(id, reactions) {
+  const bar = node("div", "reactions");
+  const react = (emoji) => {
+    if (!send({ t: "react", id, emoji })) alert("接続が切れているため、リアクションできませんでした。");
+  };
+  for (const r of reactions) {
+    const b = node("button", `reaction${r.mine ? " selected" : ""}`, `${r.emoji} ${r.n}`);
+    b.type = "button";
+    b.setAttribute("aria-label", `${r.emoji} ${r.n}件`);
+    b.setAttribute("aria-pressed", r.mine ? "true" : "false");
+    b.addEventListener("click", () => react(r.emoji));
+    bar.append(b);
+  }
+  const add = node("button", "reaction add", "😊");
+  add.type = "button";
+  add.title = "リアクションを付ける";
+  add.setAttribute("aria-label", "リアクションを付ける");
+  const picker = node("div", "reaction-picker");
+  picker.hidden = true;
+  for (const emoji of EMOJIS) {
+    const b = node("button", "reaction", emoji);
+    b.type = "button";
+    b.setAttribute("aria-label", `${emoji}を付ける`);
+    b.addEventListener("click", () => { react(emoji); picker.hidden = true; });
+    picker.append(b);
+  }
+  add.addEventListener("click", () => { picker.hidden = !picker.hidden; });
+  bar.append(add, picker);
+  return bar;
+}
+
+function updateReactions(id, reactions) {
+  const m = known.get(id);
+  const el = $("#list").querySelector(`.msg[data-id="${id}"]`);
+  if (!m || !el || !Array.isArray(reactions)) return;
+  m.reactions = reactions;
+  el.querySelector(".reactions")?.replaceWith(reactionBar(id, reactions));
 }
 
 /** 日付の見出しを付け直す */
 function days() {
-  $("#list").querySelectorAll(".day").forEach((d) => d.remove());
+  $("#list").querySelectorAll(".day, .unread-marker").forEach((d) => d.remove());
   let last = "";
   for (const el of $("#list").querySelectorAll(".msg")) {
     if (el.dataset.day !== last) el.before(node("div", "day", (last = el.dataset.day)));
+    if (Number(el.dataset.id) === unreadFrom) el.before(node("div", "unread-marker", "ここから未読"));
   }
 }
 
