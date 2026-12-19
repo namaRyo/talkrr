@@ -595,9 +595,11 @@ function bubble(text, reply) {
 const dayText = (at) => new Date(at).toLocaleDateString("ja-JP", { year: "numeric", month: "long", day: "numeric", weekday: "short" });
 
 function meta(m) {
-  const time = new Date(m.at).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" });
-  if (!m.mine) return `${m.name}　${time}`;
-  return `${m.read ? `既読 ${m.read}　` : ""}${time}`;
+  const at = new Date(m.at);
+  const date = `${String(at.getMonth() + 1).padStart(2, "0")}/${String(at.getDate()).padStart(2, "0")}`;
+  const time = at.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" });
+  if (!m.mine) return `${m.name}　${date} ${time}`;
+  return `${m.read ? `既読 ${m.read}　` : ""}${date} ${time}`;
 }
 
 function updateReads(from, to) {
