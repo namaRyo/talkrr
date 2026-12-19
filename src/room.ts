@@ -352,7 +352,8 @@ export class Room extends DurableObject<Env> {
 
   private react(id: number, emoji: string, member: string) {
     const changed = this.ctx.storage.transactionSync(() => {
-      if (!this.sql.exec("SELECT 1 FROM messages WHERE id = ?", id).toArray().length) return false;
+      const message = this.sql.exec<{ member: string }>("SELECT member FROM messages WHERE id = ?", id).toArray()[0];
+      if (!message || message.member === member) return false;
       const previous = this.sql.exec<{ emoji: string }>("SELECT emoji FROM reactions WHERE message = ? AND member = ?", id, member).toArray()[0];
       if (previous?.emoji === emoji) this.sql.exec("DELETE FROM reactions WHERE message = ? AND member = ?", id, member);
       else this.sql.exec("INSERT INTO reactions VALUES (?, ?, ?) ON CONFLICT(message, member) DO UPDATE SET emoji = excluded.emoji", id, member, emoji);
@@ -421,7 +422,7 @@ export class Room extends DurableObject<Env> {
 
 const READ_COUNT = "(SELECT COUNT(*) FROM reads WHERE reads.member != messages.member AND reads.id >= messages.id)";
 const REACTIONS = "(SELECT json_group_array(json_object('emoji', emoji, 'n', n, 'mine', mine)) FROM (SELECT emoji, COUNT(*) AS n, MAX(reactions.member = ?) AS mine FROM reactions WHERE message = messages.id GROUP BY emoji ORDER BY CASE emoji WHEN '👍' THEN 1 WHEN '❤️' THEN 2 ELSE 3 END))";
-const EMOJIS = ["👍", "❤️", "😂"];
+const EMOJIS = ["👍", "❤️", "😂", "😍", "😱", "😅", "😭"];
 const isReaction = (v: unknown): v is string => typeof v === "string" && EMOJIS.includes(v);
 
 /** 相手に渡すのは表示に要るものだけ。cid と既読数は本人の発言にだけ使う */

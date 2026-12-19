@@ -228,27 +228,36 @@ test("入室前の既読位置から、最初の未読発言を返す", async ()
   a.close(); again.close();
 });
 
-test("リアクションは端末ごとに1つで、付け替えと取り消しが全員に届く", async () => {
+test("リアクションは他人の発言に端末ごとに1つ付けられ、付け替えと取り消しが全員に届く", async () => {
   const id = await newRoom();
-  const a = open(id, await tokenOf(id, "1234", "A")), b = open(id, await tokenOf(id, "1234", "B"));
-  await Promise.all([a.opened, b.opened]);
+  const a = open(id, await tokenOf(id, "1234", "A")), b = open(id, await tokenOf(id, "1234", "B")), c = open(id, await tokenOf(id, "1234", "C"));
+  await Promise.all([a.opened, b.opened, c.opened]);
   a.send({ t: "send", cid: "cid-react-1", body: await K.seal({ text: "こんにちは" }) });
-  const sent = await a.next(); await b.next();
-  a.send({ t: "react", id: sent.m.id, emoji: "👍" });
-  assert.deepEqual((await a.next()).reactions, [{ emoji: "👍", n: 1, mine: 1 }]);
-  assert.deepEqual((await b.next()).reactions, [{ emoji: "👍", n: 1, mine: 0 }]);
+  const sent = await a.next(); await b.next(); await c.next();
   b.send({ t: "react", id: sent.m.id, emoji: "👍" });
-  assert.deepEqual((await a.next()).reactions, [{ emoji: "👍", n: 2, mine: 1 }]);
+  assert.deepEqual((await a.next()).reactions, [{ emoji: "👍", n: 1, mine: 0 }]);
+  assert.deepEqual((await b.next()).reactions, [{ emoji: "👍", n: 1, mine: 1 }]);
+  assert.deepEqual((await c.next()).reactions, [{ emoji: "👍", n: 1, mine: 0 }]);
+  c.send({ t: "react", id: sent.m.id, emoji: "👍" });
+  assert.deepEqual((await a.next()).reactions, [{ emoji: "👍", n: 2, mine: 0 }]);
   assert.deepEqual((await b.next()).reactions, [{ emoji: "👍", n: 2, mine: 1 }]);
+  assert.deepEqual((await c.next()).reactions, [{ emoji: "👍", n: 2, mine: 1 }]);
   b.send({ t: "react", id: sent.m.id, emoji: "❤️" });
-  assert.deepEqual((await a.next()).reactions, [{ emoji: "👍", n: 1, mine: 1 }, { emoji: "❤️", n: 1, mine: 0 }]);
+  assert.deepEqual((await a.next()).reactions, [{ emoji: "👍", n: 1, mine: 0 }, { emoji: "❤️", n: 1, mine: 0 }]);
   assert.deepEqual((await b.next()).reactions, [{ emoji: "👍", n: 1, mine: 0 }, { emoji: "❤️", n: 1, mine: 1 }]);
+  assert.deepEqual((await c.next()).reactions, [{ emoji: "👍", n: 1, mine: 1 }, { emoji: "❤️", n: 1, mine: 0 }]);
+  a.send({ t: "react", id: sent.m.id, emoji: "😱" }); // 自分の発言には付けられない
+  c.send({ t: "react", id: sent.m.id, emoji: "😅" });
+  assert.deepEqual((await a.next()).reactions, [{ emoji: "❤️", n: 1, mine: 0 }, { emoji: "😅", n: 1, mine: 0 }]);
+  assert.deepEqual((await b.next()).reactions, [{ emoji: "❤️", n: 1, mine: 1 }, { emoji: "😅", n: 1, mine: 0 }]);
+  assert.deepEqual((await c.next()).reactions, [{ emoji: "❤️", n: 1, mine: 0 }, { emoji: "😅", n: 1, mine: 1 }]);
   a.send({ t: "history" });
-  assert.deepEqual((await a.next()).list[0].reactions, [{ emoji: "👍", n: 1, mine: 1 }, { emoji: "❤️", n: 1, mine: 0 }]);
-  a.send({ t: "react", id: sent.m.id, emoji: "👍" });
-  assert.deepEqual((await a.next()).reactions, [{ emoji: "❤️", n: 1, mine: 0 }]);
-  assert.deepEqual((await b.next()).reactions, [{ emoji: "❤️", n: 1, mine: 1 }]);
-  a.close(); b.close();
+  assert.deepEqual((await a.next()).list[0].reactions, [{ emoji: "❤️", n: 1, mine: 0 }, { emoji: "😅", n: 1, mine: 0 }]);
+  b.send({ t: "react", id: sent.m.id, emoji: "❤️" });
+  assert.deepEqual((await a.next()).reactions, [{ emoji: "😅", n: 1, mine: 0 }]);
+  assert.deepEqual((await b.next()).reactions, [{ emoji: "😅", n: 1, mine: 0 }]);
+  assert.deepEqual((await c.next()).reactions, [{ emoji: "😅", n: 1, mine: 1 }]);
+  a.close(); b.close(); c.close();
 });
 
 test("履歴は 50 件ずつ", async () => {

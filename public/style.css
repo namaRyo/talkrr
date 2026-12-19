@@ -60,8 +60,10 @@ header h1 { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: now
 .reactions { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; margin-top: .2rem; }
 .reaction { border-radius: 1rem; padding: .1rem .45rem; font-size: .8rem; line-height: 1.5; }
 .reaction.selected { border-color: var(--accent); background: var(--mine); }
-.reaction.add { color: var(--sub); }
-.reaction-picker { display: flex; gap: .2rem; }
+.reaction.add { color: var(--sub); border-color: transparent; background: none; padding: .15rem; opacity: .65; }
+.reaction.add:hover, .reaction.add:focus-visible { color: var(--text); opacity: 1; }
+.reaction.add svg { display: block; width: 1.1rem; height: 1.1rem; }
+.reaction-picker { display: flex; flex-wrap: wrap; gap: .2rem; }
 @media (hover: hover) {
   .act { opacity: 0; }
   .msg:hover .act, .act:focus-visible { opacity: 1; }

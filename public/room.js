@@ -660,25 +660,30 @@ function render(m) {
   }
   line.append(acts);
   el.append(node("span", "sub", meta(m)), line);
-  if (!m.broken) el.append(reactionBar(m.id, m.reactions ?? []));
+  if (!m.broken) el.append(reactionBar(m.id, m.reactions ?? [], m.mine));
   return el;
 }
 
-const EMOJIS = ["👍", "❤️", "😂"];
-function reactionBar(id, reactions) {
+const EMOJIS = ["👍", "❤️", "😂", "😍", "😱", "😅", "😭"];
+function reactionBar(id, reactions, readOnly = false) {
   const bar = node("div", "reactions");
+  bar.hidden = readOnly && !reactions.length;
   const react = (emoji) => {
     if (!send({ t: "react", id, emoji })) alert("接続が切れているため、リアクションできませんでした。");
   };
   for (const r of reactions) {
-    const b = node("button", `reaction${r.mine ? " selected" : ""}`, `${r.emoji} ${r.n}`);
-    b.type = "button";
+    const b = node(readOnly ? "span" : "button", `reaction${r.mine ? " selected" : ""}`, `${r.emoji} ${r.n}`);
+    if (!readOnly) {
+      b.type = "button";
+      b.addEventListener("click", () => react(r.emoji));
+    }
     b.setAttribute("aria-label", `${r.emoji} ${r.n}件`);
-    b.setAttribute("aria-pressed", r.mine ? "true" : "false");
-    b.addEventListener("click", () => react(r.emoji));
+    if (!readOnly) b.setAttribute("aria-pressed", r.mine ? "true" : "false");
     bar.append(b);
   }
-  const add = node("button", "reaction add", "😊");
+  if (readOnly) return bar;
+  const add = node("button", "reaction add");
+  add.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="12" r="8.5"/><path d="M8 10h.01M14 10h.01M8 14c1.8 2 4.2 2 6 0M19 3v6M16 6h6"/></svg>';
   add.type = "button";
   add.title = "リアクションを付ける";
   add.setAttribute("aria-label", "リアクションを付ける");
@@ -701,7 +706,7 @@ function updateReactions(id, reactions) {
   const el = $("#list").querySelector(`.msg[data-id="${id}"]`);
   if (!m || !el || !Array.isArray(reactions)) return;
   m.reactions = reactions;
-  el.querySelector(".reactions")?.replaceWith(reactionBar(id, reactions));
+  el.querySelector(".reactions")?.replaceWith(reactionBar(id, reactions, el.classList.contains("mine")));
 }
 
 /** 日付の見出しを付け直す */
