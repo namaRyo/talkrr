@@ -2,7 +2,6 @@ import { fromBase64, keyFromHash, openKey } from "/crypto.js";
 import { linkify } from "/linkify.js";
 import { canPrompt, install, installed, ios, knownRooms, setupInstall } from "/app.js";
 import { deleteLocalRoom, deleteMessage, localMessages, saveMessage, deleteLocalHistory } from "/local.js";
-import { clearBurnPin, hasBurnPin, isBurnPin, setBurnPin } from "/burn.js";
 
 const $ = (s) => document.querySelector(s);
 const base = `/api/r/${location.pathname.split("/")[2]}`;
@@ -73,13 +72,14 @@ function setName(name) {
 
 // ---- 設定（部屋ごと・ブラウザごと） ----
 
-const LOCK_KEY = `autolock:${ROOM_ID}`, NOTIFY_KEY = `notify:${ROOM_ID}`;
+const LOCK_KEY = `autolock:${ROOM_ID}`, NOTIFY_KEY = `notify:${ROOM_ID}`, BURN_KEY = "burn:enabled";
 let autoLock = store.get(LOCK_KEY) !== "off"; // 初めはオン
 $("#autolock").checked = autoLock;
+$("#burn-enabled").checked = store.get(BURN_KEY) === "on";
 
 $("#open-settings").addEventListener("click", () => {
   $("#rename").value = myName;
-  showBurnSettings();
+  $("#burn-enabled").checked = store.get(BURN_KEY) === "on";
   $("#all-rooms").hidden = knownRooms().length < 2;
   showInstall();
   $("#settings").showModal();
@@ -93,37 +93,13 @@ $("#autolock").addEventListener("change", (e) => {
   autoLock = e.target.checked;
   store.set(LOCK_KEY, autoLock ? "on" : "off");
 });
-
-function showBurnSettings() {
-  const enabled = hasBurnPin();
-  $("#burn-enabled").checked = enabled;
-  $("#burn-setup").hidden = !enabled;
-  $("#burn-pin").value = "";
-}
 $("#burn-enabled").addEventListener("change", (e) => {
-  if (!e.target.checked) {
-    clearBurnPin(); showBurnSettings();
-    return;
-  }
-  if (!confirm("緊急削除 PIN を有効にしますか？\nその PIN を入力すると、確認なしでこのブラウザの全ルームの履歴・画像・鍵が消えます。")) {
+  const enabled = e.target.checked;
+  if (enabled && !confirm("緊急削除を有効にしますか？\n入室画面で 9999 を入力すると、確認なしでこのブラウザの全ルームの履歴・画像・鍵が消えます。")) {
     e.target.checked = false;
     return;
   }
-  $("#burn-setup").hidden = false;
-  $("#burn-pin").focus();
-});
-$("#burn-pin").addEventListener("change", async (e) => {
-  const pin = e.target.value;
-  if (!/^\d{4}$/.test(pin) || pin === "0000") {
-    alert("0000 以外の 4 桁の数字を入力してください。");
-    e.target.select();
-    return;
-  }
-  try {
-    await setBurnPin(pin);
-    showBurnSettings();
-    toast("緊急削除 PIN を設定しました");
-  } catch { alert("保存できませんでした。もう一度試してください。"); }
+  store.set(BURN_KEY, enabled ? "on" : "off");
 });
 
 // ---- アプリとしてのインストール ----
@@ -230,7 +206,7 @@ pinInput.addEventListener("compositionend", typed);
 $("#join").addEventListener("submit", async (e) => {
   e.preventDefault();
   const pin = pinInput.value;
-  if (/^\d{4}$/.test(pin) && await isBurnPin(pin)) { await burnAll(); return; }
+  if (pin === "9999" && store.get(BURN_KEY) === "on") { await burnAll(); return; }
   if (joining || holding || !keyReady || !/^\d{4}$/.test(pin)) return;
   joining = true;
   gateError.textContent = "";

@@ -91,7 +91,7 @@ test("URL は毎回違う 22 文字で、PIN は 4 桁だけ", async () => {
   assert.match(a, /^[\w-]{22}$/);
   assert.notEqual(a, b);
   for (const pin of ["123", "12345", "abcd", 1234]) assert.equal((await admin("rooms", { name: "x", pin })).status, 400);
-  assert.equal((await admin("rooms", { name: "x", pin: "0000", check: K.check })).status, 400);
+  for (const pin of ["0000", "9999"]) assert.equal((await admin("rooms", { name: "x", pin, check: K.check })).status, 400);
 });
 
 test("ページに検索よけと参照元を送らない指定が付く", async () => {
@@ -181,7 +181,7 @@ test("PIN 0000 は AI 専用で、通常の発言や接続には使えない", a
   for (const messages of [[], [{ role: "system", content: "x" }], [{ role: "user", content: "" }], [{ role: "user", content: "x" }, { role: "assistant", content: "y" }]]) {
     assert.equal((await ask(messages)).status, 400);
   }
-  assert.equal((await admin(`rooms/${id}`, { pin: "0000" }, "PATCH")).status, 400);
+  for (const pin of ["0000", "9999"]) assert.equal((await admin(`rooms/${id}`, { pin }, "PATCH")).status, 400);
   const first = await ask([{ role: "user", content: "こんにちは" }]);
   assert.deepEqual([first.status, (await first.json()).text], [200, "AI の回答"]);
   for (let i = 1; i < 50; i++) assert.equal((await ask([{ role: "user", content: "こんにちは" }])).status, 200);
@@ -399,8 +399,8 @@ test("通知: 本人以外の登録先にだけ、中身のない署名付きの
   await say("cid-00003");
   assert.equal(pushed.length, 0);
   await push(a2.token, E("a"));
-  await admin(`rooms/${id}`, { pin: "9999" }, "PATCH");
-  const c2 = open(id, await tokenOf(id, "9999", "B"));
+  await admin(`rooms/${id}`, { pin: "5678" }, "PATCH");
+  const c2 = open(id, await tokenOf(id, "5678", "B"));
   await c2.opened;
   c2.send({ t: "send", cid: "cid-00004", body: await K.seal("x") });
   await c2.next(); await new Promise((r) => setTimeout(r, 500));
@@ -470,13 +470,13 @@ test("鍵がないと接続できず、PIN の変更・削除・退室で無効�
   assert.equal(await open(id, "bad").closed, 4401);
   const t1 = await tokenOf(id, "1234"), a = open(id, t1);
   await a.opened;
-  await admin(`rooms/${id}`, { pin: "9999" }, "PATCH");
+  await admin(`rooms/${id}`, { pin: "5678" }, "PATCH");
   assert.deepEqual(await a.next(), { t: "bye", code: 4401 });
   assert.equal(await open(id, t1).closed, 4401);
-  const t2 = await tokenOf(id, "9999");
+  const t2 = await tokenOf(id, "5678");
   await post(`/api/r/${id}/leave`, {}, { Authorization: `Bearer ${t2}` });
   assert.equal(await open(id, t2).closed, 4401);
-  const t3 = await tokenOf(id, "9999"), b = open(id, t3);
+  const t3 = await tokenOf(id, "5678"), b = open(id, t3);
   await b.opened;
   assert.equal((await admin(`rooms/${id}`, undefined, "DELETE")).status, 200);
   assert.deepEqual(await b.next(), { t: "bye", code: 4404 });

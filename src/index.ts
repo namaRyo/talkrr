@@ -66,7 +66,7 @@ async function body(request: Request): Promise<Record<string, unknown>> {
   } catch { return {}; }
 }
 const isPin = (v: unknown): v is string => typeof v === "string" && /^\d{4}$/.test(v);
-const isChatPin = (v: unknown): v is string => isPin(v) && v !== "0000";
+const isChatPin = (v: unknown): v is string => isPin(v) && v !== "0000" && v !== "9999";
 const isCheck = (v: unknown): v is string => typeof v === "string" && /^[\w-]{43}$/.test(v);
 const str = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
 

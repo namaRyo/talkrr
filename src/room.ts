@@ -168,7 +168,7 @@ export class Room extends DurableObject<Env> {
     if (attempt === null) return { error: "locked" };
     // 同時に送って回数をすり抜けられないよう、照合の前に 1 回と数えておく
     this.countMiss(who);
-    const ok = pin === "0000" || (await sha256(`${config.salt}:${pin}`)) === config.pinHash;
+    const ok = pin === "0000" || (pin !== "9999" && (await sha256(`${config.salt}:${pin}`)) === config.pinHash);
     // 同じ端末の過去の発言を「自分」と分かるようにする。値そのものは保存しない
     const member = await sha256(`${device}:member`);
     const token = randomId(32);

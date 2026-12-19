@@ -126,6 +126,5 @@ footer { border-top: 1px solid var(--line); padding: .6rem 1rem calc(.6rem + env
 .switch input:checked { background: var(--accent); }
 .switch input:checked::after { transform: translateX(1.15rem); }
 #settings .sub { margin: 0; }
-#burn-setup { display: grid; gap: .5rem; }
 #install { display: grid; gap: .5rem; }
 #all-rooms { color: var(--accent); }
