@@ -52,6 +52,12 @@ header h1 { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: now
 .bubble { max-width: min(85%, 36rem); background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: .45rem .75rem; white-space: pre-wrap; }
 .mine .bubble { background: var(--mine); border-color: transparent; }
 .bubble a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+/* スマホでは長押しでコピーするので、ブラウザの文字選択・メニュー・リンクのドラッグを出さない */
+@media (pointer: coarse) {
+  .copyable { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  .copyable a { -webkit-user-drag: none; }
+}
+.copyable.held { filter: brightness(.88); }
 .line { display: flex; align-items: flex-end; gap: .35rem; max-width: 100%; }
 .line > :first-child { min-width: 0; }
 .mine .line { flex-direction: row-reverse; }
@@ -86,6 +92,9 @@ footer { border-top: 1px solid var(--line); padding: .6rem 1rem calc(.6rem + env
 #compose, #ai-compose { display: flex; gap: .5rem; align-items: flex-end; }
 #text, #ai-text { flex: 1; resize: none; max-height: 9rem; line-height: 1.5; }
 #status, #ai-status { font-size: .85rem; color: var(--sub); margin: 0 0 .4rem; }
+#chat footer { position: relative; }
+#toast { position: absolute; left: 50%; bottom: calc(100% + .75rem); transform: translateX(-50%); margin: 0; padding: .35rem .9rem; border-radius: 1rem; background: var(--text); color: var(--bg); font-size: .85rem; white-space: nowrap; pointer-events: none; }
+#toast:empty { padding: 0; }
 #chat.drop { outline: 3px dashed var(--accent); outline-offset: -6px; }
 #viewer { border: 0; padding: 0; background: transparent; max-width: 100vw; max-height: 100dvh; width: 100vw; height: 100dvh; }
 #viewer::backdrop { background: rgb(0 0 0 / .85); }

@@ -649,19 +649,70 @@ function render(m) {
   });
   if (!m.broken) {
     act("返信", () => { setReply(m); $("#text").focus(); });
-    if (!m.image) act("コピー", async (e) => {
-      const button = e.currentTarget;
-      try {
-        await navigator.clipboard.writeText(m.text);
-        button.textContent = "コピーしました";
-        setTimeout(() => { button.textContent = "コピー"; }, 1500);
-      } catch { alert("コピーできませんでした。本文を選択してコピーしてください。"); }
-    });
+    if (!m.image) line.firstChild.classList.add("copyable");
   }
   line.append(acts);
   el.append(node("span", "sub", meta(m)), line);
   if (!m.broken) el.append(reactionBar(m.id, m.reactions ?? [], m.mine));
   return el;
+}
+
+// ---- 長押しでコピー ----
+
+// 指で長押しした時だけ。マウスでは、今までどおり文字を選択してコピーできる。
+// タイマーの中からのコピーは iPhone に断られることがあるので、指を離した時（操作として扱われる）にコピーする
+const HOLD_MS = 500, HOLD_MOVE = 10;
+let press = null; // 押している吹き出し { el, x, y, timer, held }
+
+function release() {
+  if (!press) return;
+  clearTimeout(press.timer);
+  press.el.classList.remove("held");
+  press = null;
+}
+function markHeld() {
+  press.held = true;
+  press.el.classList.add("held"); // 指を離せばコピーできる合図
+}
+$("#list").addEventListener("touchstart", (e) => {
+  release();
+  const el = e.target.closest(".copyable");
+  if (!el || e.touches.length !== 1) return;
+  const { clientX: x, clientY: y } = e.touches[0];
+  press = { el, x, y, held: false, timer: setTimeout(markHeld, HOLD_MS) };
+}, { passive: true });
+$("#list").addEventListener("touchmove", (e) => {
+  const t = e.touches[0];
+  if (press && Math.hypot(t.clientX - press.x, t.clientY - press.y) > HOLD_MOVE) release();
+}, { passive: true });
+$("#list").addEventListener("touchcancel", release); // スクロールが始まった時など
+$("#list").addEventListener("touchend", (e) => {
+  const p = press;
+  release();
+  if (!p?.held) return;
+  e.preventDefault(); // リンクや引用を押したことにしない
+  const m = known.get(Number(p.el.closest(".msg").dataset.id));
+  if (m) copy(m.text);
+});
+// 長押しで出るブラウザのメニューを止める。長押しの長さはスマホの設定で変わるので、こちらが先に来ることもある
+$("#list").addEventListener("contextmenu", (e) => {
+  if (!e.target.closest(".copyable") || !(press || e.pointerType === "touch")) return;
+  e.preventDefault();
+  if (press) markHeld();
+});
+
+async function copy(value) {
+  try {
+    await navigator.clipboard.writeText(value);
+    toast("コピーしました");
+  } catch { alert("コピーできませんでした。もう一度、長押ししてください。"); }
+}
+
+let toastTimer = 0;
+function toast(message) {
+  clearTimeout(toastTimer);
+  $("#toast").textContent = message;
+  toastTimer = setTimeout(() => { $("#toast").textContent = ""; }, 1500);
 }
 
 const EMOJIS = ["👍", "❤️", "😂", "😍", "😱", "😅", "😭"];
