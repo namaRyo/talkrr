@@ -1,7 +1,8 @@
 import { fromBase64, keyFromHash, openKey } from "/crypto.js";
 import { linkify } from "/linkify.js";
 import { canPrompt, install, installed, ios, knownRooms, setupInstall } from "/app.js";
-import { deleteLocalRoom, deleteMessage, localMessages, saveMessage } from "/local.js";
+import { deleteLocalRoom, deleteMessage, localMessages, saveMessage, deleteLocalHistory } from "/local.js";
+import { clearBurnPin, hasBurnPin, isBurnPin, setBurnPin } from "/burn.js";
 
 const $ = (s) => document.querySelector(s);
 const base = `/api/r/${location.pathname.split("/")[2]}`;
@@ -48,8 +49,10 @@ addEventListener("hashchange", () => location.reload());
 // PIN を入れるまでは、何のページか分からないようにする。エラーも英語の短い言葉だけにする
 const GATE_TITLE = "ENTER PIN";
 const NO_KEY = "INVALID LINK"; // URL の # より後ろが欠けている
+let burned = false;
+try { burned = sessionStorage.getItem("burned") === "1"; sessionStorage.removeItem("burned"); } catch { /* 表示名だけのフラグ */ }
 if (!keyText) {
-  $("#join .error").textContent = NO_KEY;
+  $("#join .error").textContent = burned ? "NOT AVAILABLE" : NO_KEY;
   for (const el of $("#join").elements) el.disabled = true;
 }
 
@@ -76,6 +79,7 @@ $("#autolock").checked = autoLock;
 
 $("#open-settings").addEventListener("click", () => {
   $("#rename").value = myName;
+  showBurnSettings();
   $("#all-rooms").hidden = knownRooms().length < 2;
   showInstall();
   $("#settings").showModal();
@@ -88,6 +92,38 @@ $("#rename").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.is
 $("#autolock").addEventListener("change", (e) => {
   autoLock = e.target.checked;
   store.set(LOCK_KEY, autoLock ? "on" : "off");
+});
+
+function showBurnSettings() {
+  const enabled = hasBurnPin();
+  $("#burn-enabled").checked = enabled;
+  $("#burn-setup").hidden = !enabled;
+  $("#burn-pin").value = "";
+}
+$("#burn-enabled").addEventListener("change", (e) => {
+  if (!e.target.checked) {
+    clearBurnPin(); showBurnSettings();
+    return;
+  }
+  if (!confirm("緊急削除 PIN を有効にしますか？\nその PIN を入力すると、確認なしでこのブラウザの全ルームの履歴・画像・鍵が消えます。")) {
+    e.target.checked = false;
+    return;
+  }
+  $("#burn-setup").hidden = false;
+  $("#burn-pin").focus();
+});
+$("#burn-pin").addEventListener("change", async (e) => {
+  const pin = e.target.value;
+  if (!/^\d{4}$/.test(pin) || pin === "0000") {
+    alert("0000 以外の 4 桁の数字を入力してください。");
+    e.target.select();
+    return;
+  }
+  try {
+    await setBurnPin(pin);
+    showBurnSettings();
+    toast("緊急削除 PIN を設定しました");
+  } catch { alert("保存できませんでした。もう一度試してください。"); }
 });
 
 // ---- アプリとしてのインストール ----
@@ -194,6 +230,7 @@ pinInput.addEventListener("compositionend", typed);
 $("#join").addEventListener("submit", async (e) => {
   e.preventDefault();
   const pin = pinInput.value;
+  if (/^\d{4}$/.test(pin) && await isBurnPin(pin)) { await burnAll(); return; }
   if (joining || holding || !keyReady || !/^\d{4}$/.test(pin)) return;
   joining = true;
   gateError.textContent = "";
@@ -293,6 +330,28 @@ function hold(seconds) {
   tick();
 }
 
+async function burnAll() {
+  token = null; joined = false; epoch++;
+  disconnect();
+  try { localStorage.clear(); } catch { /* IndexedDB の履歴は続けて消す */ }
+  window.history.replaceState(null, "", location.pathname);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  await deleteLocalHistory().catch(console.error);
+  if ("serviceWorker" in navigator) {
+    const registrations = await navigator.serviceWorker.getRegistrations().catch(() => []);
+    await Promise.allSettled(registrations.map(async (registration) => {
+      const notifications = await registration.getNotifications();
+      notifications.forEach((notification) => notification.close());
+      const subscription = await registration.pushManager.getSubscription();
+      await subscription?.unsubscribe();
+      await registration.unregister();
+    }));
+  }
+  await caches.delete("rooms").catch(() => {});
+  try { sessionStorage.setItem("burned", "1"); } catch { /* 再読み込み後の表示だけに使う */ }
+  location.reload();
+}
+
 /** 削除された部屋の鍵と名前を、ブラウザから消す */
 function forget() {
   for (const k of [KEY_KEY, ROOM_KEY, NAME_KEY, LOCK_KEY, NOTIFY_KEY, AI_KEY]) store.remove(k);
@@ -348,6 +407,7 @@ document.addEventListener("visibilitychange", () => {
 // 「戻る」で復元されたページは、PIN を入れずに中身が見えてしまうので読み直す
 addEventListener("pageshow", (e) => { if (e.persisted) location.reload(); });
 addEventListener("pagehide", leave);
+addEventListener("storage", (e) => { if (e.key === null) location.reload(); });
 
 const auth = () => ({ Authorization: `Bearer ${token}` });
 

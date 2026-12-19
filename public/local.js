@@ -49,6 +49,16 @@ export function deleteMessage(room, id) {
   return store("readwrite", (s) => s.delete([room, id]));
 }
 
+export async function deleteLocalHistory() {
+  if (opened) (await opened).close();
+  opened = null;
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.deleteDatabase("talkrr-history");
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error);
+  });
+}
+
 export async function deleteLocalRoom(room) {
   const ids = await store("readonly", (s) => s.index("room").getAllKeys(IDBKeyRange.only(room)));
   await Promise.all(ids.map((key) => store("readwrite", (s) => s.delete(key))));

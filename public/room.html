@@ -76,6 +76,11 @@
   <h1 id="settings-title">設定</h1>
   <label>名前<input id="rename" maxlength="20" autocomplete="off"></label>
   <label class="switch"><span>自動退室<small>画面が隠れたら PIN の入力に戻る</small></span><input id="autolock" type="checkbox" role="switch"></label>
+  <label class="switch"><span>緊急削除<small>専用 PIN でこのブラウザの全ルームを消去</small></span><input id="burn-enabled" type="checkbox" role="switch"></label>
+  <div id="burn-setup" hidden>
+    <label>緊急削除 PIN<input id="burn-pin" type="password" inputmode="numeric" maxlength="4" autocomplete="off"></label>
+    <p class="sub">通常の PIN とは別の 4 桁を設定してください。入力すると確認なしで全ルームの履歴・画像・鍵を消します。</p>
+  </div>
   <label class="switch"><span>通知<small>ページを閉じていても届く</small></span><input id="notify" type="checkbox" role="switch"></label>
   <p class="sub">この部屋だけの設定です。このブラウザに保存されます。</p>
   <div id="install" hidden>

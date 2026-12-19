@@ -36,7 +36,7 @@ const objectStore = (transaction) => ({
 globalThis.IDBKeyRange = { only: (value) => ({ only: value }) };
 globalThis.indexedDB = {
   open() {
-    const result = { result: { createObjectStore: () => objectStore({}), transaction: () => {
+    const result = { result: { close() {}, createObjectStore: () => objectStore({}), transaction: () => {
       const transaction = {};
       transaction.objectStore = () => objectStore(transaction);
       return transaction;
@@ -44,9 +44,14 @@ globalThis.indexedDB = {
     queueMicrotask(() => { result.onupgradeneeded?.(); result.onsuccess?.(); });
     return result;
   },
+  deleteDatabase() {
+    const result = {};
+    queueMicrotask(() => { records.clear(); result.onsuccess?.(); });
+    return result;
+  },
 };
 
-const { deleteLocalRoom, deleteMessage, localMessages, saveMessage } = await import("../public/local.js");
+const { deleteLocalHistory, deleteLocalRoom, deleteMessage, localMessages, saveMessage } = await import("../public/local.js");
 
 test("ブラウザ履歴は暗号文で保存し、本文と画像データを復元できる", async () => {
   const key = await openKey(newKey());
@@ -65,4 +70,6 @@ test("ブラウザ履歴は暗号文で保存し、本文と画像データを�
   await deleteLocalRoom("room-1");
   assert.deepEqual(await localMessages("room-1", key), []);
   assert.equal((await localMessages("room-2", key))[0].text, "別の部屋");
+  await deleteLocalHistory();
+  assert.equal(records.size, 0);
 });
