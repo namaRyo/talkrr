@@ -111,11 +111,11 @@ footer { border-top: 1px solid var(--line); padding: .6rem 1rem calc(.6rem + env
 #rooms a { overflow-wrap: anywhere; color: var(--accent); font-size: .9rem; }
 .row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
 
-#qr, #settings { width: min(22rem, calc(100vw - 2rem)); border: 1px solid var(--line); border-radius: 12px; padding: 1.25rem; background: var(--panel); color: var(--text); }
-#qr::backdrop, #settings::backdrop { background: rgb(0 0 0 / .5); }
+#qr, #settings, #add-room { width: min(22rem, calc(100vw - 2rem)); border: 1px solid var(--line); border-radius: 12px; padding: 1.25rem; background: var(--panel); color: var(--text); }
+#qr::backdrop, #settings::backdrop, #add-room::backdrop { background: rgb(0 0 0 / .5); }
 #qr h1 { overflow-wrap: anywhere; }
 #qr canvas { display: block; width: 100%; height: auto; margin: 1rem 0; border-radius: 6px; }
-#settings[open] { display: grid; gap: 1.1rem; }
+#settings[open], #add-room[open] { display: grid; gap: 1.1rem; }
 .switch { display: flex; align-items: center; justify-content: space-between; gap: 1rem; color: var(--text); font-size: 1rem; cursor: pointer; }
 .switch small { display: block; color: var(--sub); font-size: .8rem; }
 .switch input { appearance: none; flex: none; width: 2.9rem; height: 1.7rem; border-radius: 1rem; padding: 0; margin: 0; background: var(--line); position: relative; cursor: pointer; transition: background .15s; }
@@ -125,3 +125,12 @@ footer { border-top: 1px solid var(--line); padding: .6rem 1rem calc(.6rem + env
 #settings .sub { margin: 0; }
 #install { display: grid; gap: .5rem; }
 #all-rooms { color: var(--accent); }
+
+/* ルームの追加 */
+#add-room-button { position: fixed; top: calc(1rem + env(safe-area-inset-top)); right: 1rem; z-index: 1; width: 2.5rem; height: 2.5rem; padding: 0; border-radius: 50%; font-size: 1.5rem; line-height: 1; }
+#add-room { max-height: calc(100dvh - 2rem); overflow-y: auto; }
+#add-room form { display: grid; gap: .75rem; }
+#scanner { aspect-ratio: 4 / 3; overflow: hidden; border-radius: 8px; background: #000; }
+#scanner video { display: block; width: 100%; height: 100%; object-fit: cover; }
+.add-room-sources { display: flex; flex-wrap: wrap; gap: .5rem; }
+#camera-status:empty, #camera-error:empty { display: none; }

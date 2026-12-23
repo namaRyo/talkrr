@@ -3,6 +3,7 @@ import { linkify } from "/linkify.js";
 import { canPrompt, install, installed, ios, knownRooms, setupInstall } from "/app.js";
 import { deleteLocalRoom, deleteMessage, localMessages, saveMessage } from "/local.js";
 import { burnAll } from "/burn.js";
+import { setupAddRoom } from "/add-room.js";
 
 const $ = (s) => document.querySelector(s);
 const base = `/api/r/${location.pathname.split("/")[2]}`;
@@ -122,6 +123,7 @@ function showInstall() {
     : "アプリとして使うには、ブラウザのメニュー →「ホーム画面に追加」か「インストール」を押してください。";
 }
 setupInstall(showInstall);
+setupAddRoom($("#gate"));
 $("#install-button").addEventListener("click", () => install().catch(console.error).finally(showInstall));
 // iPhone では今の URL がそのままアプリの入口になる。保存した鍵で開いた時も、URL に鍵を戻しておく
 if (ios && keyText && !keyFromHash(location.hash)) window.history.replaceState(null, "", `#${keyText}`);

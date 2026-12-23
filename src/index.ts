@@ -52,7 +52,7 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
   if (path === "/") return page(env, url, "/home", request);
   if (path === "/admin") return page(env, url, "/admin", request);
   if (/^\/r\/[\w-]{22}$/.test(path)) return page(env, url, "/room", request);
-  if (/^\/[\w-]+\.(js|css|svg|png|webmanifest)$/.test(path)) return page(env, url, path, request);
+  if (/^\/[\w-]+\.(js|css|svg|png|webmanifest|txt)$/.test(path)) return page(env, url, path, request);
   return new Response("Not Found", { status: 404 });
 }
 

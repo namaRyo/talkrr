@@ -2,8 +2,10 @@
 import { knownRooms } from "/app.js";
 import { openKey } from "/crypto.js";
 import { burnAll } from "/burn.js";
+import { setupAddRoom } from "/add-room.js";
 
 const $ = (s) => document.querySelector(s);
+setupAddRoom($(".gate"));
 const rooms = knownRooms();
 if (rooms.length === 1) location.replace(`/r/${rooms[0].id}`);
 else if (!rooms.length) $("#none").hidden = false;
