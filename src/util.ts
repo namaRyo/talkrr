@@ -33,24 +33,24 @@ export function clientKey(ip: string): string {
 
 /** 一定時間内の失敗回数による制限。記録は呼び出し元の Durable Object の SQLite に置く */
 export class Throttle {
-  constructor(private sql: SqlStorage, private windowMs: number) {}
+  constructor(private sql: SqlStorage, private windowMs: number, private table = "attempts") {}
   static readonly SCHEMA =
     "CREATE TABLE IF NOT EXISTS attempts (id INTEGER PRIMARY KEY AUTOINCREMENT, who TEXT NOT NULL, at INTEGER NOT NULL)";
 
   /** 先に 1 回分を記録して id を返す。上限に達していたら null */
   take(who: string, perClient: number, total = Infinity): number | null {
     const now = Date.now();
-    this.sql.exec("DELETE FROM attempts WHERE at < ?", now - this.windowMs);
-    const all = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM attempts").one().n;
-    const mine = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM attempts WHERE who = ?", who).one().n;
+    this.sql.exec(`DELETE FROM ${this.table} WHERE at < ?`, now - this.windowMs);
+    const all = this.sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${this.table}`).one().n;
+    const mine = this.sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${this.table} WHERE who = ?`, who).one().n;
     if (mine >= perClient || all >= total) return null;
-    return this.sql.exec<{ id: number }>("INSERT INTO attempts (who, at) VALUES (?, ?) RETURNING id", who, now).one().id;
+    return this.sql.exec<{ id: number }>(`INSERT INTO ${this.table} (who, at) VALUES (?, ?) RETURNING id`, who, now).one().id;
   }
   /** 成功した分は失敗として数えない */
   release(id: number) {
-    this.sql.exec("DELETE FROM attempts WHERE id = ?", id);
+    this.sql.exec(`DELETE FROM ${this.table} WHERE id = ?`, id);
   }
   clear() {
-    this.sql.exec("DELETE FROM attempts");
+    this.sql.exec(`DELETE FROM ${this.table}`);
   }
 }

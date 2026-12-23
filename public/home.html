@@ -14,7 +14,11 @@
 <body>
 <main class="gate">
   <p id="none" hidden>NOT AVAILABLE</p>
-  <nav id="list" class="rooms" aria-label="部屋" hidden></nav>
+  <form id="join" autocomplete="off" novalidate hidden>
+    <label for="pin">ENTER PIN</label>
+    <input id="pin" name="pin" class="pin" type="text" inputmode="numeric" maxlength="4" autocomplete="off" autofocus>
+    <p class="error" role="alert"></p>
+  </form>
 </main>
 </body>
 </html>

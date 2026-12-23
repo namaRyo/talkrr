@@ -42,6 +42,7 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
     const origin = request.headers.get("Origin");
     if (origin && origin !== url.origin) return json({ error: "origin" }, 403);
     if (path.startsWith("/api/admin/")) return admin(request, env, url, who);
+    if (path === "/api/enter" && request.method === "POST") return enter(request, env, who);
     const m = path.match(/^\/api\/r\/([\w-]{22})\/(join|leave|ws|image|push|ai)(?:\/([\w-]{22}))?$/);
     if (m) return room(request, env, url, who, m[1], m[2], m[3]);
     return json({ error: "not_found" }, 404);
@@ -69,6 +70,21 @@ const isPin = (v: unknown): v is string => typeof v === "string" && /^\d{4}$/.te
 const isChatPin = (v: unknown): v is string => isPin(v) && v !== "0000" && v !== "9999";
 const isCheck = (v: unknown): v is string => typeof v === "string" && /^[\w-]{43}$/.test(v);
 const str = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+
+async function enter(request: Request, env: Env, who: string): Promise<Response> {
+  const b = await body(request);
+  const candidates = b.rooms;
+  const valid = (v: unknown): v is { id: string; check: string } => {
+    if (!v || typeof v !== "object") return false;
+    const r = v as Record<string, unknown>;
+    return typeof r.id === "string" && /^[\w-]{22}$/.test(r.id) && isCheck(r.check);
+  };
+  if (!isPin(b.pin) || !Array.isArray(candidates) || candidates.length === 0 || candidates.length > 100 ||
+    !candidates.every(valid) || new Set(candidates.map((r) => r.id)).size !== candidates.length) return json({ error: "bad" }, 400);
+  const registry = env.REGISTRY.get(env.REGISTRY.idFromName("main"));
+  const r = await registry.find(b.pin, candidates, who);
+  return "id" in r ? json(r) : json(r, { bad: 401, wait: 429, locked: 429 }[r.error]);
+}
 
 async function admin(request: Request, env: Env, url: URL, who: string): Promise<Response> {
   const registry = env.REGISTRY.get(env.REGISTRY.idFromName("main"));
@@ -99,9 +115,8 @@ async function admin(request: Request, env: Env, url: URL, who: string): Promise
     if (!isChatPin(b.pin)) return json({ error: "ai_pin" }, 400);
     if (!isCheck(b.check)) return json({ error: "key" }, 400);
     const id = randomId();
-    await env.ROOM.get(env.ROOM.idFromName(id)).create(name, b.pin, b.check);
-    await registry.add(id, name);
-    return json({ id, name }, 201);
+    const result = await registry.create(id, name, b.pin, b.check);
+    return result === "ok" ? json({ id, name }, 201) : json({ error: result }, 409);
   }
   const c = action.match(/^rooms\/([\w-]{22})\/check$/);
   if (c && method === "POST" && (await registry.has(c[1]))) {
@@ -109,15 +124,14 @@ async function admin(request: Request, env: Env, url: URL, who: string): Promise
   }
   const m = action.match(/^rooms\/([\w-]{22})$/);
   if (m && (await registry.has(m[1]))) {
-    const stub = env.ROOM.get(env.ROOM.idFromName(m[1]));
     if (method === "PATCH") {
       const pin = (await body(request)).pin;
       if (!isPin(pin)) return json({ error: "pin" }, 400);
       if (!isChatPin(pin)) return json({ error: "ai_pin" }, 400);
-      return (await stub.changePin(pin)) ? json({ ok: true }) : json({ error: "not_found" }, 404);
+      const result = await registry.changePin(m[1], pin);
+      return result === "ok" ? json({ ok: true }) : json({ error: result }, { pin_used: 409, not_found: 404 }[result]);
     }
     if (method === "DELETE") {
-      await stub.destroy();
       await registry.remove(m[1]);
       return json({ ok: true });
     }

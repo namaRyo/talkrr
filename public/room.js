@@ -1,7 +1,8 @@
 import { fromBase64, keyFromHash, openKey } from "/crypto.js";
 import { linkify } from "/linkify.js";
 import { canPrompt, install, installed, ios, knownRooms, setupInstall } from "/app.js";
-import { deleteLocalRoom, deleteMessage, localMessages, saveMessage, deleteLocalHistory } from "/local.js";
+import { deleteLocalRoom, deleteMessage, localMessages, saveMessage } from "/local.js";
+import { burnAll } from "/burn.js";
 
 const $ = (s) => document.querySelector(s);
 const base = `/api/r/${location.pathname.split("/")[2]}`;
@@ -13,7 +14,8 @@ const store = {
   remove(k) { try { localStorage.removeItem(k); } catch { /* 保存していない */ } },
 };
 
-// PIN と入室の鍵はメモリだけに置く。開き直すと消えるので、毎回 PIN が要る
+// PIN はメモリだけに置く。アプリ入口からの一度だけの引き継ぎは、読んだらすぐ消す
+// 開き直すと消えるので、毎回 PIN が要る
 let token = null;
 let joined = false; // 発言を表示している間だけ true
 let aiMode = false;
@@ -41,6 +43,13 @@ let jumpTo = null;
 // 鍵は URL の # の後ろにある。ブラウザはこの部分をサーバーに送らない
 // 一度入室すると部屋ごとに保存し、次からは # がなくても開ける（管理画面と同じ場所なので、そちらでも URL を出せる）
 const ROOM_ID = location.pathname.split("/")[2];
+let handedPin = "";
+try {
+  const saved = sessionStorage.getItem("entry");
+  sessionStorage.removeItem("entry");
+  const handoff = JSON.parse(saved ?? "null");
+  if (handoff?.id === ROOM_ID && typeof handoff.pin === "string" && /^\d{4}$/.test(handoff.pin)) handedPin = handoff.pin;
+} catch { /* 引き継ぎがなければ通常どおり入力する */ }
 const KEY_KEY = `key:${ROOM_ID}`, ROOM_KEY = `room:${ROOM_ID}`, AI_KEY = `ai:${ROOM_ID}`;
 const keyText = keyFromHash(location.hash) ?? keyFromHash(store.get(KEY_KEY) ?? "");
 const keyReady = keyText ? openKey(keyText) : null;
@@ -206,7 +215,10 @@ pinInput.addEventListener("compositionend", typed);
 $("#join").addEventListener("submit", async (e) => {
   e.preventDefault();
   const pin = pinInput.value;
-  if (pin === "9999" && store.get(BURN_KEY) === "on") { await burnAll(); return; }
+  if (pin === "9999" && store.get(BURN_KEY) === "on") {
+    await burnAll(() => { token = null; joined = false; epoch++; disconnect(); });
+    return;
+  }
   if (joining || holding || !keyReady || !/^\d{4}$/.test(pin)) return;
   joining = true;
   gateError.textContent = "";
@@ -304,28 +316,6 @@ function hold(seconds) {
   clearInterval(holding);
   holding = setInterval(tick, 250);
   tick();
-}
-
-async function burnAll() {
-  token = null; joined = false; epoch++;
-  disconnect();
-  try { localStorage.clear(); } catch { /* IndexedDB の履歴は続けて消す */ }
-  window.history.replaceState(null, "", location.pathname);
-  await new Promise((resolve) => setTimeout(resolve, 150));
-  await deleteLocalHistory().catch(console.error);
-  if ("serviceWorker" in navigator) {
-    const registrations = await navigator.serviceWorker.getRegistrations().catch(() => []);
-    await Promise.allSettled(registrations.map(async (registration) => {
-      const notifications = await registration.getNotifications();
-      notifications.forEach((notification) => notification.close());
-      const subscription = await registration.pushManager.getSubscription();
-      await subscription?.unsubscribe();
-      await registration.unregister();
-    }));
-  }
-  await caches.delete("rooms").catch(() => {});
-  try { sessionStorage.setItem("burned", "1"); } catch { /* 再読み込み後の表示だけに使う */ }
-  location.reload();
 }
 
 /** 削除された部屋の鍵と名前を、ブラウザから消す */
@@ -1156,3 +1146,8 @@ function seenAll() {
 }
 addEventListener("focus", seenAll);
 document.addEventListener("visibilitychange", seenAll);
+
+if (handedPin && keyReady) {
+  pinInput.value = handedPin;
+  $("#join").requestSubmit();
+}

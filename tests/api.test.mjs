@@ -1,4 +1,4 @@
-import { after, before, test } from "node:test";
+import { after, afterEach, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
@@ -53,7 +53,18 @@ const post = (path, body, headers = {}, method = "POST") =>
   fetch(B + path, { method, body: JSON.stringify(body), headers: { "Content-Type": "application/json", ...headers } });
 const admin = (path, body, method) => post(`/api/admin/${path}`, body, { Cookie: cookie }, method);
 const K = await openKey(newKey());
-const newRoom = async (pin = "1234") => (await (await admin("rooms", { name: "部屋", pin, check: K.check })).json()).id;
+const created = new Set();
+const newRoom = async (pin = "1234") => {
+  const r = await admin("rooms", { name: "部屋", pin, check: K.check });
+  assert.equal(r.status, 201);
+  const { id } = await r.json();
+  created.add(id);
+  return id;
+};
+afterEach(async () => {
+  for (const id of created) await admin(`rooms/${id}`, undefined, "DELETE");
+  created.clear();
+});
 const enter = (id, pin, name = "A", device = `device-${name}-00`) => post(`/api/r/${id}/join`, { pin, check: K.check, device });
 const tokenOf = async (...a) => (await (await enter(...a)).json()).token;
 
@@ -87,13 +98,52 @@ test("管理 API はログインしないと使えない", async () => {
 });
 
 test("URL は毎回違う 22 文字で、PIN は 4 桁だけ", async () => {
-  const a = await newRoom(), b = await newRoom();
+  const a = await newRoom(), b = await newRoom("1235");
   assert.match(a, /^[\w-]{22}$/);
   assert.notEqual(a, b);
   for (const pin of ["123", "12345", "abcd", 1234]) assert.equal((await admin("rooms", { name: "x", pin })).status, 400);
   for (const pin of ["0000", "9999"]) assert.equal((await admin("rooms", { name: "x", pin, check: K.check })).status, 400);
 });
 
+test("PIN は全ルームで重複できず、変更・削除で使える PIN が変わる", async () => {
+  const a = await newRoom("2345"), b = await newRoom("3456");
+  assert.equal((await admin("rooms", { name: "重複", pin: "2345", check: K.check })).status, 409);
+  assert.equal((await admin(`rooms/${b}`, { pin: "2345" }, "PATCH")).status, 409);
+  assert.equal((await enter(b, "3456")).status, 200);
+  assert.equal((await admin(`rooms/${a}`, { pin: "2345" }, "PATCH")).status, 200);
+  assert.equal((await admin(`rooms/${a}`, undefined, "DELETE")).status, 200);
+  created.delete(a);
+  assert.equal((await admin(`rooms/${b}`, { pin: "2345" }, "PATCH")).status, 200);
+  assert.equal((await enter(b, "2345")).status, 200);
+  await newRoom("3456");
+});
+
+test("同時に作成しても同じ PIN を使えるのは 1 部屋だけ", async () => {
+  const responses = await Promise.all(Array.from({ length: 2 }, () => admin("rooms", { name: "同時", pin: "4567", check: K.check })));
+  assert.deepEqual(responses.map((r) => r.status).sort(), [201, 409]);
+  for (const r of responses) if (r.status === 201) created.add((await r.json()).id);
+});
+
+test("アプリの入口は、保存した鍵と PIN が一致する部屋を選ぶ", async () => {
+  const a = await newRoom("2222"), b = await newRoom("3333");
+  const rooms = [a, b].map((id) => ({ id, check: K.check }));
+  const choose = (pin, list = rooms) => post("/api/enter", { pin, rooms: list });
+  const found = await choose("3333");
+  assert.equal(found.status, 200);
+  assert.deepEqual(await found.json(), { id: b });
+  assert.equal((await choose("2222", [{ id: b, check: K.check }])).status, 401);
+  assert.equal((await choose("2222", [{ id: a, check: "A".repeat(43) }])).status, 401);
+  assert.equal((await choose("2222")).status, 200);
+  assert.equal((await choose("0000")).status, 401);
+  assert.equal((await choose("2222")).status, 200);
+  for (const rooms of [[], [{ id: a, check: "bad" }], [{ id: a, check: K.check }, { id: a, check: K.check }]]) {
+    assert.equal((await post("/api/enter", { pin: "2222", rooms })).status, 400);
+  }
+  assert.equal((await choose("1111")).status, 401);
+  assert.equal((await choose("1111")).status, 401);
+  assert.equal((await choose("1111")).status, 429);
+  assert.equal((await choose("2222")).status, 429);
+});
 test("ページに検索よけと参照元を送らない指定が付く", async () => {
   const r = await fetch(`${B}/r/${await newRoom()}`);
   assert.equal(r.status, 200);
@@ -107,6 +157,10 @@ test("アプリとしてインストールするためのファイルを配る",
   const home = await fetch(`${B}/`);
   assert.equal(home.status, 200);
   assert.match(home.headers.get("content-security-policy"), /manifest-src 'self'/);
+  const text = await home.text();
+  assert.match(text, /id="join"/);
+  assert.doesNotMatch(text, /id="list"/);
+  assert.match(await (await fetch(`${B}/home.js`)).text(), /\/api\/enter/);
   const r = await fetch(`${B}/manifest.webmanifest`);
   assert.match(r.headers.get("content-type"), /manifest\+json/);
   const m = await r.json();

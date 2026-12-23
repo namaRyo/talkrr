@@ -20,6 +20,7 @@ export const MAX_IMAGE = 1_900_000 + 16;
 
 /** check は、URL の鍵を持っていることの証明。鍵そのものはサーバーには来ない */
 type Config = { name: string; salt: string; pinHash: string; check: string };
+export type PinRecord = Pick<Config, "salt" | "pinHash" | "check">;
 type SessionMode = "chat" | "ai";
 type SessionRow = { hash: string; member: string; mode: SessionMode };
 type Session = SessionRow & { typing?: boolean; typingAt?: number };
@@ -117,6 +118,12 @@ export class Room extends DurableObject<Env> {
     this.sql.exec(Throttle.SCHEMA);
     this.sql.exec("CREATE TABLE IF NOT EXISTS misses (who TEXT PRIMARY KEY, n INTEGER NOT NULL, lockedUntil INTEGER NOT NULL, at INTEGER NOT NULL)");
     this.ctx.storage.kv.put("config", { name, salt, pinHash, check } satisfies Config);
+    return { salt, pinHash, check };
+  }
+
+  pinRecord(): PinRecord | null {
+    const config = this.config;
+    return config ? { salt: config.salt, pinHash: config.pinHash, check: config.check } : null;
   }
 
   hasCheck(check: string): boolean {
@@ -124,9 +131,9 @@ export class Room extends DurableObject<Env> {
   }
 
   /** PIN を変えると、入室中の人も全員いったん外に出す。通知も、新しい PIN で入り直すまで止める */
-  async changePin(pin: string): Promise<boolean> {
+  async changePin(pin: string): Promise<PinRecord | null> {
     const config = this.config;
-    if (!config) return false;
+    if (!config) return null;
     const salt = randomId();
     const pinHash = await sha256(`${salt}:${pin}`);
     this.ctx.storage.kv.put("config", { ...config, salt, pinHash });
@@ -135,7 +142,7 @@ export class Room extends DurableObject<Env> {
     this.throttle.clear();
     this.sql.exec("DELETE FROM misses");
     this.closeAll("pin");
-    return true;
+    return { salt, pinHash, check: config.check };
   }
 
   async destroy() {
