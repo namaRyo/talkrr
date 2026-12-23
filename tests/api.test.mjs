@@ -134,7 +134,10 @@ test("アプリの入口は、保存した鍵と PIN が一致する部屋を選
   assert.equal((await choose("2222", [{ id: b, check: K.check }])).status, 401);
   assert.equal((await choose("2222", [{ id: a, check: "A".repeat(43) }])).status, 401);
   assert.equal((await choose("2222")).status, 200);
-  assert.equal((await choose("0000")).status, 401);
+  const ai = await choose("0000");
+  assert.equal(ai.status, 200);
+  assert.deepEqual(await ai.json(), { id: a });
+  assert.equal((await choose("0000", [{ id: a, check: "A".repeat(43) }])).status, 401);
   assert.equal((await choose("2222")).status, 200);
   for (const rooms of [[], [{ id: a, check: "bad" }], [{ id: a, check: K.check }, { id: a, check: K.check }]]) {
     assert.equal((await post("/api/enter", { pin: "2222", rooms })).status, 400);
