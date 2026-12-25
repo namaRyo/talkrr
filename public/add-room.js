@@ -2,7 +2,7 @@ import { keyFromHash } from "./crypto.js";
 
 export function parseRoomUrl(text, origin = location.origin) {
   try {
-    const url = new URL(text.trim());
+    const url = new URL(text.trim(), origin);
     const key = keyFromHash(url.hash);
     if (url.origin !== origin || !/^\/r\/[\w-]{22}$/.test(url.pathname) || !key) return null;
     return { id: url.pathname.split("/")[2], url: `${url.pathname}#${key}` };

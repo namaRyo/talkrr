@@ -11,6 +11,7 @@ const id = "A".repeat(22), key = newKey(), url = `${origin}/r/${id}#${key}`;
 
 test("ルーム追加: このアプリの招待URLだけを受け付ける", () => {
   assert.deepEqual(parseRoomUrl(`  ${url}\n`, origin), { id, url: `/r/${id}#${key}` });
+  assert.deepEqual(parseRoomUrl(`/r/${id}#${key}`, origin), { id, url: `/r/${id}#${key}` });
   for (const value of ["", "not a url", `${origin}/`, `${origin}/r/${id}`, `${origin}/r/${id}#bad`,
     `https://evil.example/r/${id}#${key}`, `${origin}/r/${id}/extra#${key}`]) {
     assert.equal(parseRoomUrl(value, origin), null);
