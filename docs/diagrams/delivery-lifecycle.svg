@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="760" viewBox="0 0 1280 760" role="img" aria-labelledby="title desc">
+  <title id="title">talkrr の配達後削除の流れ</title>
+  <desc id="desc">暗号文の送信、ブラウザでの保存、受領確認、全員確認後または七日期限でのサーバー削除、ブラウザ履歴の継続を示す</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10z" fill="#1f6f5c"/></marker>
+    <style>
+      .bg{fill:#f6f7f8}.card{fill:#fff;stroke:#dfe3e7;stroke-width:2}.server{fill:#edf5f2;stroke:#80ad9f;stroke-width:2}.done{fill:#e4f3ed;stroke:#63a28d;stroke-width:2}.limit{fill:#fff3e7;stroke:#dca66d;stroke-width:2}.title{font:700 34px system-ui,'Noto Sans JP',sans-serif;fill:#1b1f23}.sub{font:18px system-ui,'Noto Sans JP',sans-serif;fill:#68717a}.head{font:700 21px system-ui,'Noto Sans JP',sans-serif;fill:#1b1f23}.label{font:18px system-ui,'Noto Sans JP',sans-serif;fill:#1b1f23}.small{font:15px system-ui,'Noto Sans JP',sans-serif;fill:#68717a}.num{font:700 18px system-ui,sans-serif;fill:#fff}.green{fill:#1f6f5c}.line{stroke:#1f6f5c;stroke-width:3;fill:none;marker-end:url(#arrow)}
+    </style>
+  </defs>
+  <rect width="1280" height="760" rx="24" class="bg"/>
+  <text x="640" y="60" text-anchor="middle" class="title">「受信」ではなく「保存できた」を確認して消す</text>
+  <text x="640" y="94" text-anchor="middle" class="sub">オフラインの端末にも届けつつ、サーバーに配達済みの控えを残さない仕組み</text>
+
+  <rect x="35" y="160" width="220" height="300" rx="18" class="server"/>
+  <circle cx="70" cy="195" r="18" class="green"/><text x="70" y="202" text-anchor="middle" class="num">1</text>
+  <text x="145" y="250" text-anchor="middle" class="head">暗号文を送信</text>
+  <text x="145" y="292" text-anchor="middle" class="label">サーバーが一時保存</text>
+  <text x="145" y="330" text-anchor="middle" class="small">本文・画像は暗号化済み</text>
+  <text x="145" y="358" text-anchor="middle" class="small">配達対象を記録</text>
+
+  <rect x="280" y="160" width="220" height="300" rx="18" class="card"/>
+  <circle cx="315" cy="195" r="18" class="green"/><text x="315" y="202" text-anchor="middle" class="num">2</text>
+  <text x="390" y="250" text-anchor="middle" class="head">各ブラウザへ配達</text>
+  <text x="390" y="292" text-anchor="middle" class="label">WebSocket で受信</text>
+  <text x="390" y="330" text-anchor="middle" class="small">切断していた端末には</text>
+  <text x="390" y="358" text-anchor="middle" class="small">再接続時に同期</text>
+
+  <rect x="525" y="160" width="220" height="300" rx="18" class="card"/>
+  <circle cx="560" cy="195" r="18" class="green"/><text x="560" y="202" text-anchor="middle" class="num">3</text>
+  <text x="635" y="250" text-anchor="middle" class="head">ブラウザに保存</text>
+  <text x="635" y="292" text-anchor="middle" class="label">復号して表示</text>
+  <text x="635" y="330" text-anchor="middle" class="small">履歴をもう一度暗号化し</text>
+  <text x="635" y="358" text-anchor="middle" class="small">IndexedDB へ保存</text>
+
+  <rect x="770" y="160" width="220" height="300" rx="18" class="card"/>
+  <circle cx="805" cy="195" r="18" class="green"/><text x="805" y="202" text-anchor="middle" class="num">4</text>
+  <text x="880" y="250" text-anchor="middle" class="head">受領確認</text>
+  <text x="880" y="292" text-anchor="middle" class="label">保存成功後に ACK</text>
+  <text x="880" y="330" text-anchor="middle" class="small">失敗したら ACK を送らず</text>
+  <text x="880" y="358" text-anchor="middle" class="small">接続と保存先を開き直す</text>
+
+  <rect x="1015" y="160" width="220" height="300" rx="18" class="done"/>
+  <circle cx="1050" cy="195" r="18" class="green"/><text x="1050" y="202" text-anchor="middle" class="num">5</text>
+  <text x="1125" y="250" text-anchor="middle" class="head">サーバーから削除</text>
+  <text x="1125" y="292" text-anchor="middle" class="label">全対象端末の ACK 後</text>
+  <text x="1125" y="330" text-anchor="middle" class="small">暗号文・画像を削除</text>
+  <text x="1125" y="358" text-anchor="middle" class="small">ブラウザの履歴は残る</text>
+
+  <path d="M255 310 H270" class="line"/>
+  <path d="M500 310 H515" class="line"/>
+  <path d="M745 310 H760" class="line"/>
+  <path d="M990 310 H1005" class="line"/>
+
+  <rect x="100" y="525" width="500" height="140" rx="18" class="done"/>
+  <text x="350" y="565" text-anchor="middle" class="head">通常：全員の保存を確認</text>
+  <text x="350" y="603" text-anchor="middle" class="label">暗号文と画像をサーバーから削除</text>
+  <text x="350" y="635" text-anchor="middle" class="small">履歴は各ブラウザに暗号化されて残ります</text>
+
+  <rect x="680" y="525" width="500" height="140" rx="18" class="limit"/>
+  <text x="930" y="565" text-anchor="middle" class="head">未配達が残る場合：最長 7 日</text>
+  <text x="930" y="603" text-anchor="middle" class="label">期限が来たらサーバーから削除</text>
+  <text x="930" y="635" text-anchor="middle" class="small">それまでに受信・保存できなかった端末には届きません</text>
+
+  <text x="640" y="710" text-anchor="middle" class="sub">緊急削除 PIN 9999 は、操作したブラウザの履歴・鍵・設定だけを消す別機能です</text>
+</svg>

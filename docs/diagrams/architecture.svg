@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="820" viewBox="0 0 1280 820" role="img" aria-labelledby="title desc">
+  <title id="title">talkrr の全体構成</title>
+  <desc id="desc">二つのブラウザ、Cloudflare Workers、Room と Registry Durable Objects、Workers AI、Web Push の関係を示す構成図</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#1f6f5c"/></marker>
+    <style>
+      .bg{fill:#f6f7f8}.card{fill:#fff;stroke:#dfe3e7;stroke-width:2}.cloud{fill:#edf5f2;stroke:#80ad9f;stroke-width:2;stroke-dasharray:8 6}.local{fill:#eef3f8;stroke:#b7c7d8;stroke-width:1.5}.ai{fill:#f4effa;stroke:#b6a2cf;stroke-width:1.5}.title{font:700 34px system-ui,'Noto Sans JP',sans-serif;fill:#1b1f23}.sub{font:18px system-ui,'Noto Sans JP',sans-serif;fill:#68717a}.head{font:700 23px system-ui,'Noto Sans JP',sans-serif;fill:#1b1f23}.label{font:18px system-ui,'Noto Sans JP',sans-serif;fill:#1b1f23}.small{font:15px system-ui,'Noto Sans JP',sans-serif;fill:#68717a}.green{fill:#1f6f5c}.line{stroke:#1f6f5c;stroke-width:3;fill:none;marker-end:url(#arrow)}
+    </style>
+  </defs>
+  <rect width="1280" height="820" rx="24" class="bg"/>
+  <text x="640" y="60" text-anchor="middle" class="title">talkrr 全体構成</text>
+  <text x="640" y="94" text-anchor="middle" class="sub">暗号化・復号と履歴保存はブラウザ、配達は Cloudflare</text>
+
+  <rect x="45" y="170" width="310" height="400" rx="20" class="card"/>
+  <text x="200" y="212" text-anchor="middle" class="head">参加者 A のブラウザ</text>
+  <rect x="75" y="242" width="250" height="82" rx="12" class="local"/>
+  <text x="200" y="275" text-anchor="middle" class="label">Web Crypto API</text>
+  <text x="200" y="302" text-anchor="middle" class="small">AES-256-GCM で暗号化・復号</text>
+  <rect x="75" y="346" width="250" height="82" rx="12" class="local"/>
+  <text x="200" y="379" text-anchor="middle" class="label">localStorage</text>
+  <text x="200" y="406" text-anchor="middle" class="small">ルームの鍵・設定を保存</text>
+  <rect x="75" y="450" width="250" height="82" rx="12" class="local"/>
+  <text x="200" y="483" text-anchor="middle" class="label">IndexedDB</text>
+  <text x="200" y="510" text-anchor="middle" class="small">暗号化した履歴・画像を保存</text>
+
+  <rect x="925" y="170" width="310" height="400" rx="20" class="card"/>
+  <text x="1080" y="212" text-anchor="middle" class="head">参加者 B のブラウザ</text>
+  <rect x="955" y="242" width="250" height="82" rx="12" class="local"/>
+  <text x="1080" y="275" text-anchor="middle" class="label">Web Crypto API</text>
+  <text x="1080" y="302" text-anchor="middle" class="small">同じルームの鍵で復号</text>
+  <rect x="955" y="346" width="250" height="82" rx="12" class="local"/>
+  <text x="1080" y="379" text-anchor="middle" class="label">localStorage</text>
+  <text x="1080" y="406" text-anchor="middle" class="small">端末ごとの鍵・設定</text>
+  <rect x="955" y="450" width="250" height="82" rx="12" class="local"/>
+  <text x="1080" y="483" text-anchor="middle" class="label">IndexedDB</text>
+  <text x="1080" y="510" text-anchor="middle" class="small">端末ごとの暗号化履歴</text>
+
+  <rect x="440" y="130" width="400" height="530" rx="28" class="cloud"/>
+  <text x="640" y="174" text-anchor="middle" class="head green">Cloudflare</text>
+  <rect x="475" y="200" width="330" height="74" rx="12" class="card"/>
+  <text x="640" y="231" text-anchor="middle" class="label">Workers</text>
+  <text x="640" y="256" text-anchor="middle" class="small">API・認証・静的ファイル配信</text>
+  <rect x="475" y="298" width="330" height="98" rx="12" class="card"/>
+  <text x="640" y="330" text-anchor="middle" class="label">Room Durable Object</text>
+  <text x="640" y="357" text-anchor="middle" class="small">ルームごとの WebSocket</text>
+  <text x="640" y="380" text-anchor="middle" class="small">未配送の暗号文・既読・通知</text>
+  <rect x="475" y="420" width="330" height="90" rx="12" class="card"/>
+  <text x="640" y="452" text-anchor="middle" class="label">Registry Durable Object</text>
+  <text x="640" y="479" text-anchor="middle" class="small">ルーム一覧・PIN 照合・管理</text>
+  <rect x="475" y="534" width="330" height="90" rx="12" class="ai"/>
+  <text x="640" y="566" text-anchor="middle" class="label">Workers AI（PIN 0000）</text>
+  <text x="640" y="593" text-anchor="middle" class="small">AI チャットのみ・E2EE の対象外</text>
+
+  <path d="M355 280 H430" class="line"/>
+  <text x="392" y="260" text-anchor="middle" class="small">HTTPS / WSS</text>
+  <text x="392" y="306" text-anchor="middle" class="small">暗号文</text>
+  <path d="M925 280 H850" class="line"/>
+  <text x="888" y="260" text-anchor="middle" class="small">HTTPS / WSS</text>
+  <text x="888" y="306" text-anchor="middle" class="small">暗号文</text>
+
+  <rect x="440" y="700" width="400" height="72" rx="16" class="card"/>
+  <text x="640" y="730" text-anchor="middle" class="label">Web Push 配信サービス</text>
+  <text x="640" y="755" text-anchor="middle" class="small">本文・ルーム名を含まない通知の合図</text>
+  <path d="M500 660 V690" class="line"/>
+  <path d="M450 700 L365 580" class="line"/>
+  <path d="M830 700 L915 580" class="line"/>
+</svg>

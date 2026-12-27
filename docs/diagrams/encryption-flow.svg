@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="760" viewBox="0 0 1280 760" role="img" aria-labelledby="title desc">
+  <title id="title">talkrr の暗号化の流れ</title>
+  <desc id="desc">URL フラグメントの鍵を使い、送信ブラウザで暗号化し、サーバーは暗号文だけを中継し、受信ブラウザで復号して保存する流れ</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10z" fill="#1f6f5c"/></marker>
+    <style>
+      .bg{fill:#f6f7f8}.card{fill:#fff;stroke:#dfe3e7;stroke-width:2}.server{fill:#edf5f2;stroke:#80ad9f;stroke-width:2}.key{fill:#fff7df;stroke:#d8b95e;stroke-width:2}.title{font:700 34px system-ui,'Noto Sans JP',sans-serif;fill:#1b1f23}.sub{font:18px system-ui,'Noto Sans JP',sans-serif;fill:#68717a}.head{font:700 24px system-ui,'Noto Sans JP',sans-serif;fill:#1b1f23}.label{font:19px system-ui,'Noto Sans JP',sans-serif;fill:#1b1f23}.small{font:16px system-ui,'Noto Sans JP',sans-serif;fill:#68717a}.mono{font:16px ui-monospace,monospace;fill:#1f6f5c}.green{fill:#1f6f5c}.line{stroke:#1f6f5c;stroke-width:3;fill:none;marker-end:url(#arrow)}
+    </style>
+  </defs>
+  <rect width="1280" height="760" rx="24" class="bg"/>
+  <text x="640" y="60" text-anchor="middle" class="title">本文・画像はブラウザで暗号化</text>
+  <text x="640" y="94" text-anchor="middle" class="sub">サーバーが中継するのは暗号文だけ。復号に必要な鍵は送信しません</text>
+
+  <rect x="190" y="118" width="900" height="62" rx="14" class="key"/>
+  <text x="640" y="146" text-anchor="middle" class="label">招待 URL：<tspan class="mono">/r/&lt;ルーム ID&gt;#&lt;暗号鍵&gt;</tspan></text>
+  <text x="640" y="169" text-anchor="middle" class="small"># 以降は HTTP リクエストに含まれない ／ 鍵と PIN は別の経路で共有</text>
+
+  <rect x="45" y="225" width="310" height="340" rx="20" class="card"/>
+  <text x="200" y="270" text-anchor="middle" class="head">送信側ブラウザ</text>
+  <text x="200" y="322" text-anchor="middle" class="label">① 平文の発言・画像</text>
+  <text x="200" y="357" text-anchor="middle" class="small">URL の鍵から HKDF で</text>
+  <text x="200" y="382" text-anchor="middle" class="small">AES-256-GCM 鍵を導出</text>
+  <rect x="90" y="420" width="220" height="90" rx="14" class="key"/>
+  <text x="200" y="457" text-anchor="middle" class="label">② ブラウザで暗号化</text>
+  <text x="200" y="486" text-anchor="middle" class="small">発言ごとに新しい IV</text>
+
+  <rect x="485" y="225" width="310" height="340" rx="20" class="server"/>
+  <text x="640" y="270" text-anchor="middle" class="head">Cloudflare</text>
+  <text x="640" y="322" text-anchor="middle" class="label">③ 暗号文を一時保存</text>
+  <text x="640" y="357" text-anchor="middle" class="small">本文・名前・画像は読めない</text>
+  <text x="640" y="392" text-anchor="middle" class="small">WebSocket で各端末へ配達</text>
+  <rect x="530" y="430" width="220" height="70" rx="14" class="card"/>
+  <text x="640" y="459" text-anchor="middle" class="label">扱えるのは暗号文</text>
+  <text x="640" y="484" text-anchor="middle" class="small">＋時刻などのメタデータ</text>
+
+  <rect x="925" y="225" width="310" height="340" rx="20" class="card"/>
+  <text x="1080" y="270" text-anchor="middle" class="head">受信側ブラウザ</text>
+  <text x="1080" y="322" text-anchor="middle" class="label">④ 同じ鍵で復号</text>
+  <text x="1080" y="357" text-anchor="middle" class="small">改ざんされていれば復号失敗</text>
+  <rect x="970" y="400" width="220" height="110" rx="14" class="key"/>
+  <text x="1080" y="438" text-anchor="middle" class="label">⑤ IndexedDB へ保存</text>
+  <text x="1080" y="467" text-anchor="middle" class="small">履歴も暗号化して保存</text>
+  <text x="1080" y="492" text-anchor="middle" class="small">保存後に受領確認を返す</text>
+
+  <path d="M355 395 H475" class="line"/>
+  <text x="415" y="375" text-anchor="middle" class="small green">暗号文</text>
+  <path d="M795 395 H915" class="line"/>
+  <text x="855" y="375" text-anchor="middle" class="small green">暗号文</text>
+
+  <text x="640" y="625" text-anchor="middle" class="head">暗号鍵はサーバーへ送らない</text>
+  <text x="640" y="660" text-anchor="middle" class="sub">サーバーに登録するのは、HKDF で別に導出した「鍵を持つことの証明値」</text>
+  <text x="640" y="695" text-anchor="middle" class="small">※ AI チャット（PIN 0000）は E2EE ではなく、サーバーと AI 提供元が内容を処理します</text>
+</svg>
