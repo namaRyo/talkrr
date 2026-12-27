@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="670" viewBox="0 0 1280 670" role="img" aria-labelledby="title desc">
+  <title id="title">talkrr note アイキャッチ画像</title>
+  <desc id="desc">配達したら、サーバーに残さない。ブラウザ暗号化とCloudflare Workersで作ったチャットという文字と、鍵の付いたスマートフォンのイラスト</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#102d27"/><stop offset="1" stop-color="#174d40"/></linearGradient>
+    <linearGradient id="screen" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#f8fbfa"/><stop offset="1" stop-color="#e7f0ed"/></linearGradient>
+    <linearGradient id="glow" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#65d2ae" stop-opacity=".34"/><stop offset="1" stop-color="#65d2ae" stop-opacity="0"/></linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="180%"><feDropShadow dx="0" dy="18" stdDeviation="20" flood-color="#061a15" flood-opacity=".38"/></filter>
+    <style>
+      .sans{font-family:system-ui,'Noto Sans JP',sans-serif}.white{fill:#fff}.mint{fill:#8ce0c2}.muted{fill:#c0d8d0}.dark{fill:#173d34}.sub{fill:#58746d}
+    </style>
+  </defs>
+  <rect width="1280" height="670" rx="0" fill="url(#bg)"/>
+  <circle cx="1110" cy="95" r="330" fill="url(#glow)"/>
+  <circle cx="820" cy="650" r="290" fill="url(#glow)" opacity=".45"/>
+  <path d="M0 590 C260 520 420 710 730 610 S1110 540 1280 590 V670 H0Z" fill="#0a241e" opacity=".22"/>
+
+  <g class="sans">
+    <g transform="translate(70 55)">
+      <path d="M7 0h36a7 7 0 0 1 7 7v22a7 7 0 0 1-7 7H21L8 46v-10H7a7 7 0 0 1-7-7V7a7 7 0 0 1 7-7Z" fill="#8ce0c2"/>
+      <text x="68" y="34" font-size="34" font-weight="750" class="white" letter-spacing="1">talkrr</text>
+    </g>
+
+    <text x="70" y="216" font-size="62" font-weight="800" class="white" letter-spacing="-2">配達したら、</text>
+    <text x="70" y="302" font-size="62" font-weight="800" class="white" letter-spacing="-2">サーバーに残さない。</text>
+    <rect x="72" y="337" width="92" height="6" rx="3" class="mint"/>
+    <text x="70" y="398" font-size="28" font-weight="600" class="mint">秘密の会話を、ブラウザに。</text>
+    <text x="70" y="448" font-size="21" class="muted">ブラウザ暗号化 × Cloudflare Workers</text>
+
+    <g transform="translate(70 525)">
+      <rect width="205" height="52" rx="26" fill="#fff" opacity=".1" stroke="#8ce0c2" stroke-opacity=".45"/>
+      <text x="102.5" y="34" text-anchor="middle" font-size="19" font-weight="600" class="white">AES-256-GCM</text>
+      <rect x="222" width="223" height="52" rx="26" fill="#fff" opacity=".1" stroke="#8ce0c2" stroke-opacity=".45"/>
+      <text x="333.5" y="34" text-anchor="middle" font-size="19" font-weight="600" class="white">Durable Objects</text>
+      <rect x="462" width="108" height="52" rx="26" fill="#fff" opacity=".1" stroke="#8ce0c2" stroke-opacity=".45"/>
+      <text x="516" y="34" text-anchor="middle" font-size="19" font-weight="600" class="white">PWA</text>
+    </g>
+  </g>
+
+  <g filter="url(#shadow)">
+    <rect x="747" y="155" width="180" height="245" rx="24" fill="#0d2822" stroke="#76bda6" stroke-opacity=".4" stroke-width="2"/>
+    <text x="837" y="196" text-anchor="middle" class="sans muted" font-size="17">SERVER</text>
+    <g fill="#6ba594" opacity=".65">
+      <rect x="775" y="222" width="124" height="13" rx="6.5"/>
+      <rect x="775" y="252" width="94" height="13" rx="6.5"/>
+      <rect x="775" y="282" width="112" height="13" rx="6.5"/>
+      <rect x="775" y="312" width="77" height="13" rx="6.5"/>
+    </g>
+    <path d="M787 357h100" stroke="#8ce0c2" stroke-width="3" stroke-linecap="round" stroke-dasharray="3 12"/>
+
+    <rect x="846" y="70" width="330" height="530" rx="48" fill="#0b211c" stroke="#a1e4cd" stroke-opacity=".5" stroke-width="3"/>
+    <rect x="863" y="88" width="296" height="494" rx="35" fill="url(#screen)"/>
+    <rect x="963" y="101" width="96" height="19" rx="9.5" fill="#0b211c"/>
+    <g class="sans">
+      <text x="892" y="157" class="dark" font-size="20" font-weight="700">秘密のチャット</text>
+      <circle cx="1119" cy="149" r="6" fill="#35a47f"/>
+      <rect x="888" y="184" width="177" height="76" rx="18" fill="#fff"/>
+      <text x="907" y="215" class="dark" font-size="17">本文はブラウザで</text>
+      <text x="907" y="240" class="dark" font-size="17">暗号化して送信</text>
+      <rect x="951" y="283" width="181" height="76" rx="18" fill="#ccebdd"/>
+      <text x="972" y="314" class="dark" font-size="17">届いたら手元に</text>
+      <text x="972" y="339" class="dark" font-size="17">暗号化して保存</text>
+      <rect x="888" y="382" width="197" height="79" rx="18" fill="#fff"/>
+      <text x="907" y="414" class="dark" font-size="17">サーバーの暗号文は</text>
+      <text x="907" y="440" class="dark" font-size="17">配達後に削除</text>
+    </g>
+    <path d="M903 517h216" stroke="#c5d8d2" stroke-width="2" stroke-linecap="round"/>
+    <rect x="965" y="550" width="92" height="6" rx="3" fill="#9fbab1"/>
+  </g>
+
+  <g transform="translate(1080 450)" filter="url(#shadow)">
+    <circle cx="0" cy="0" r="72" fill="#8ce0c2"/>
+    <rect x="-30" y="-5" width="60" height="48" rx="10" fill="#123b31"/>
+    <path d="M-20-5v-17a20 20 0 0 1 40 0v17" fill="none" stroke="#123b31" stroke-width="11" stroke-linecap="round"/>
+    <circle cx="0" cy="16" r="6" fill="#8ce0c2"/>
+    <path d="M0 21v10" stroke="#8ce0c2" stroke-width="5" stroke-linecap="round"/>
+  </g>
+
+  <g transform="translate(740 495)" class="sans">
+    <rect width="142" height="48" rx="24" fill="#fff"/>
+    <text x="71" y="31" text-anchor="middle" font-size="18" font-weight="700" class="dark">暗号文のみ</text>
+  </g>
+</svg>
