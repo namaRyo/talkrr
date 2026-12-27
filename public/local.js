@@ -3,29 +3,46 @@ import { fromBase64, toBase64 } from "./crypto.js";
 let opened;
 
 function open() {
-  opened ??= new Promise((resolve, reject) => {
+  if (opened) return opened;
+  const pending = new Promise((resolve, reject) => {
     const request = indexedDB.open("talkrr-history", 1);
     request.onupgradeneeded = () => {
       const store = request.result.createObjectStore("messages", { keyPath: ["room", "id"] });
       store.createIndex("room", "room");
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onclose = () => { if (opened === pending) opened = null; };
+      db.onversionchange = () => db.close();
+      resolve(db);
+    };
+    request.onerror = () => {
+      if (opened === pending) opened = null;
+      reject(request.error);
+    };
   });
-  return opened;
+  opened = pending;
+  return pending;
 }
 
 async function store(mode, action) {
-  const db = await open();
-  return new Promise((resolve, reject) => {
-    const transaction = db.transaction("messages", mode);
-    const request = action(transaction.objectStore("messages"));
-    let result;
-    request.onsuccess = () => { result = request.result; };
-    request.onerror = () => reject(request.error);
-    transaction.oncomplete = () => resolve(result);
-    transaction.onabort = () => reject(transaction.error);
-  });
+  try {
+    const db = await open();
+    return await new Promise((resolve, reject) => {
+      const transaction = db.transaction("messages", mode);
+      const request = action(transaction.objectStore("messages"));
+      let result;
+      request.onsuccess = () => { result = request.result; };
+      request.onerror = () => reject(request.error);
+      transaction.oncomplete = () => resolve(result);
+      transaction.onabort = () => reject(transaction.error);
+    });
+  } catch (error) {
+    const current = opened;
+    opened = null;
+    current?.then((db) => db.close()).catch(() => {});
+    throw error;
+  }
 }
 
 export async function localMessages(room, keyReady) {

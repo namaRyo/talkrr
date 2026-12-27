@@ -4,6 +4,7 @@ import { newKey, openKey } from "../public/crypto.js";
 
 const records = new Map();
 const keyOf = (key) => JSON.stringify(key);
+let failNextOpen = false;
 
 function request(transaction, run) {
   const result = {};
@@ -41,7 +42,16 @@ globalThis.indexedDB = {
       transaction.objectStore = () => objectStore(transaction);
       return transaction;
     } } };
-    queueMicrotask(() => { result.onupgradeneeded?.(); result.onsuccess?.(); });
+    queueMicrotask(() => {
+      if (failNextOpen) {
+        failNextOpen = false;
+        result.error = new Error("一時的なオープン失敗");
+        result.onerror?.();
+        return;
+      }
+      result.onupgradeneeded?.();
+      result.onsuccess?.();
+    });
     return result;
   },
   deleteDatabase() {
@@ -72,4 +82,14 @@ test("ブラウザ履歴は暗号文で保存し、本文と画像データを�
   assert.equal((await localMessages("room-2", key))[0].text, "別の部屋");
   await deleteLocalHistory();
   assert.equal(records.size, 0);
+});
+
+test("IndexedDBのオープンに一時的に失敗しても次の保存で開き直す", async () => {
+  const key = await openKey(newKey());
+  failNextOpen = true;
+  await assert.rejects(saveMessage("room-retry", { id: 1, at: 123, text: "再接続後の本文" }, key), /一時的なオープン失敗/);
+  await saveMessage("room-retry", { id: 1, at: 123, text: "再接続後の本文" }, key);
+  const [message] = await localMessages("room-retry", key);
+  assert.equal(message.text, "再接続後の本文");
+  await deleteLocalHistory();
 });
