@@ -4,6 +4,7 @@ import { canPrompt, install, installed, ios, knownRooms, setupInstall } from "/a
 import { deleteLocalRoom, deleteMessage, localMessages, saveMessage } from "/local.js";
 import { burnAll } from "/burn.js";
 import { setupAddRoom } from "/add-room.js";
+import { protectPin } from "/pin.js";
 
 const $ = (s) => document.querySelector(s);
 const base = `/api/r/${location.pathname.split("/")[2]}`;
@@ -202,6 +203,7 @@ $("#ai-compose").addEventListener("submit", async (e) => {
 // ---- PIN ----
 
 const pinInput = $("#pin");
+protectPin(pinInput);
 const gateError = $("#join .error");
 let joining = false;
 

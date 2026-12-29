@@ -3,6 +3,7 @@ import { knownRooms } from "/app.js";
 import { openKey } from "/crypto.js";
 import { burnAll } from "/burn.js";
 import { setupAddRoom } from "/add-room.js";
+import { protectPin } from "/pin.js";
 
 const $ = (s) => document.querySelector(s);
 setupAddRoom($(".gate"));
@@ -17,6 +18,7 @@ else {
     id, check: (await openKey(localStorage.getItem(`key:${id}`))).check,
   })));
   const pinInput = $("#pin"), error = $("#join .error");
+  protectPin(pinInput);
   let joining = false, holding = 0;
 
   function typed(e) {

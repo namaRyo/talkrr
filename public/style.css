@@ -28,7 +28,8 @@ label input { color: var(--text); font-size: 1rem; }
 /* 入室・ログイン */
 .gate { min-height: 100dvh; display: grid; place-items: center; padding: 1rem; }
 .gate form { width: min(20rem, 100%); display: grid; gap: 1rem; }
-.pin { font-size: 1.6rem !important; letter-spacing: .6em; text-align: center; padding-left: calc(.7rem + .6em); }
+.pin { visibility: hidden; font-size: 1.6rem !important; letter-spacing: .6em; text-align: center; padding-left: calc(.7rem + .6em); }
+.pin.ready { visibility: visible; }
 
 #join { text-align: center; gap: .75rem; }
 #join label { display: block; letter-spacing: .15em; }
